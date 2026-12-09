@@ -334,6 +334,7 @@ struct ParsecView: View {
     // Observer shared state for updates
     @ObservedObject var dataModel = DataManager.model
 	@ObservedObject var settingsStore = SettingsStore.shared
+	@ObservedObject var gamepadStore = VirtualGamepadStore.shared
 
     // Computed property for convenience refactoring
     var parsecViewController: ParsecViewController {
@@ -434,6 +435,12 @@ struct ParsecView: View {
 					.zIndex(3)
 			}
 
+			if gamepadStore.isEditing {
+				VirtualGamepadEditorHUD()
+					.zIndex(4)
+			}
+
+			if !gamepadStore.isEditing {
 			HStack(alignment: .top, spacing: 0) {
 				VStack {
 					if !hideOverlay {
@@ -476,6 +483,26 @@ struct ParsecView: View {
 							Spacer()
 						}
 					}
+					if !hideOverlay {
+						HStack {
+							Button(action: {
+								gamepadStore.isVisible.toggle()
+							}) {
+								Image(systemName: gamepadStore.isVisible ? "gamecontroller.fill" : "gamecontroller")
+									.resizable()
+									.aspectRatio(contentMode: .fit)
+									.frame(width: 30, height: 30)
+									.foregroundColor(gamepadStore.isVisible ? Color.green : Color("Foreground"))
+									.padding(9)
+									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(gamepadStore.isVisible ? 0.78 : 0.4)))
+									.cornerRadius(8)
+							}
+							.padding(.leading)
+							.padding(.top, 4)
+							.edgesIgnoringSafeArea(.all)
+							Spacer()
+						}
+					}
 					if showMenu && verticalSizeClass != .compact {
 						HStack {
 							menuPanel
@@ -493,6 +520,7 @@ struct ParsecView: View {
 				}
 			}
 			.zIndex(2)
+			}
 		}
 		.statusBarHidden(SettingsHandler.hideStatusBar)
 		.alert(isPresented: $showDCAlert) {
@@ -631,6 +659,44 @@ struct ParsecView: View {
 					}
 					Button(action: toggleTouchMode) {
 						Text("Touch Mode: \(settingsStore.cursorMode == .direct ? "Direct" : "Touchpad")")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						gamepadStore.isVisible.toggle()
+					}) {
+						Text("Virtual Gamepad: \(gamepadStore.isVisible ? "ON" : "OFF")")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						gamepadStore.isVisible = true
+						showMenu = false
+						if showKeyboard { toggleKeyboard() }
+						gamepadStore.isEditing = true
+					}) {
+						Text("Edit Gamepad Layout")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Menu {
+						ForEach(gamepadStore.profiles) { profile in
+							Button(action: {
+								gamepadStore.selectProfile(profile.id)
+								gamepadStore.isVisible = true
+							}) {
+								if profile.id == gamepadStore.activeProfileId {
+									Label(profile.name, systemImage: "checkmark")
+								} else {
+									Text(profile.name)
+								}
+							}
+						}
+					} label: {
+						Text("Gamepad Profile: \(gamepadStore.activeProfile.name)")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -923,6 +989,8 @@ struct ParsecView: View {
 		}
 
 		CParsec.sendReleaseMessage()
+		parsecViewController.virtualGamepadOverlay?.releaseAllInputs()
+		gamepadStore.isEditing = false
 		CParsec.disconnect()
 		DataManager.model.output = "none"
 		self.parsecViewController.glkView.cleanUp()

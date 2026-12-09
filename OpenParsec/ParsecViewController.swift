@@ -68,6 +68,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 
 	// Input-driven cursor + viewport state (manual touch handling via TouchOverlayView).
 	var touchOverlay: TouchOverlayView!
+	var virtualGamepadOverlay: VirtualGamepadOverlayView!
 	var cursorContentPos: CGPoint = .zero
 	var isDragging = false
 	var twoFingerResidual = false       // leftover finger after a 2-finger gesture; inert until full lift
@@ -272,6 +273,10 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		touchOverlay.inputDelegate = self
 		view.addSubview(touchOverlay)
 
+		// Virtual on-screen gamepad overlay sits above touchOverlay; empty areas pass through to touchOverlay.
+		virtualGamepadOverlay = VirtualGamepadOverlayView(frame: view.bounds)
+		view.addSubview(virtualGamepadOverlay)
+
 		// Cursor is a screen-space overlay ON TOP of everything (not inside the scroll view), so the
 		// zoom transform never scales it - keeping it crisp and a constant on-screen size.
 		u = UIImageView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
@@ -296,6 +301,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		// Let the overlay see the real touch end so no phantom finger lingers.
 		singleFingerTapGestureRecognizer.cancelsTouchesInView = false
 		singleFingerTapGestureRecognizer.delaysTouchesEnded = false
+		singleFingerTapGestureRecognizer.delegate = self
 		view.addGestureRecognizer(singleFingerTapGestureRecognizer)
 
 		// Add tap gesture recognizer for two-finger touch
@@ -304,6 +310,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		twoFingerTapGestureRecognizer.allowedTouchTypes = [0]
 		twoFingerTapGestureRecognizer.cancelsTouchesInView = false
 		twoFingerTapGestureRecognizer.delaysTouchesEnded = false
+		twoFingerTapGestureRecognizer.delegate = self
 		view.addGestureRecognizer(twoFingerTapGestureRecognizer)
 		//		view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
 		//		view.backgroundColor = UIColor(red: 0x66, green: 0xcc, blue: 0xff, alpha: 1.0)
@@ -313,6 +320,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		threeFingerTapGestureRecognizer.allowedTouchTypes = [0]
 		threeFingerTapGestureRecognizer.cancelsTouchesInView = false
 		threeFingerTapGestureRecognizer.delaysTouchesEnded = false
+		threeFingerTapGestureRecognizer.delegate = self
 		view.addGestureRecognizer(threeFingerTapGestureRecognizer)
 
 		let longPressGestureRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
@@ -321,6 +329,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		longPressGestureRecognizer.allowableMovement = 40
 		// Don't cancel the overlay's touch, so the click-hold button can be released on lift.
 		longPressGestureRecognizer.cancelsTouchesInView = false
+		longPressGestureRecognizer.delegate = self
 		view.addGestureRecognizer(longPressGestureRecognizer)
 
 		menuEdgeSwipe = addMenuEdgeSwipe(.left)
@@ -385,6 +394,8 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		scrollView.contentSize = size
 		updateRenderScale()
 		CParsec.setFrame(size.width, size.height, scale)
+		virtualGamepadOverlay?.frame = CGRect(origin: .zero, size: size)
+		virtualGamepadOverlay?.setNeedsDisplay()
 		positionCursorOverlay()
 		clearToolbarModifiers(sendToHost: true)
 		keyboardAccessoriesView = nil
@@ -694,6 +705,14 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		return true
 	}
 
+	func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+		if gestureRecognizer !== menuEdgeSwipe && gestureRecognizer !== menuEdgeSwipeRight,
+		   let gp = virtualGamepadOverlay, gp.shouldCaptureTouch(touch) {
+			return false
+		}
+		return true
+	}
+
 	// the delay stops a direct mode swipe from clicking at the edge first
 	private func addMenuEdgeSwipe(_ edge: UIRectEdge) -> UIScreenEdgePanGestureRecognizer {
 		let edgeSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleMenuEdgeSwipe(_:)))
@@ -823,6 +842,7 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 
 	// Drop all touch state and release any held button so nothing sticks when backgrounded.
 	private func flushAllTouches() {
+		virtualGamepadOverlay?.releaseAllInputs()
 		stopMomentum()
 		releaseClickHoldIfNeeded()
 		endCursorIfNeeded()
@@ -1637,6 +1657,7 @@ class TouchOverlayView: UIView {
 	// dropped here — otherwise it warps the direct-mode cursor and fights touchpad-mode drags.
 	private func forward(_ event: UIEvent?, moved: Bool) {
 		let active = (event?.allTouches ?? []).filter { touch in
+			guard touch.view === self else { return false }
 			guard touch.phase != .ended && touch.phase != .cancelled else { return false }
 			if #available(iOS 13.4, *), touch.type == .indirectPointer { return false }
 			return true

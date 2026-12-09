@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B38220000000000000000001 /* VirtualGamepadModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38220000000000000000002 /* VirtualGamepadModels.swift */; };
+		B38220000000000000000003 /* VirtualGamepadOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38220000000000000000004 /* VirtualGamepadOverlayView.swift */; };
+		B38220000000000000000005 /* VirtualGamepadEditorHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38220000000000000000006 /* VirtualGamepadEditorHUD.swift */; };
 		A27110000000000000000001 /* ConnectionAttemptPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A27110000000000000000002 /* ConnectionAttemptPolicy.swift */; };
 		170E0A772BEF5AFF00B0EA32 /* ParsecViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 170E0A762BEF5AFF00B0EA32 /* ParsecViewController.swift */; };
 		17374D412CB8E35D00EDCEE7 /* KeyCodeTranslators.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17374D402CB8E35500EDCEE7 /* KeyCodeTranslators.swift */; };
@@ -61,6 +64,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		B38220000000000000000002 /* VirtualGamepadModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualGamepadModels.swift; sourceTree = "<group>"; };
+		B38220000000000000000004 /* VirtualGamepadOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualGamepadOverlayView.swift; sourceTree = "<group>"; };
+		B38220000000000000000006 /* VirtualGamepadEditorHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualGamepadEditorHUD.swift; sourceTree = "<group>"; };
 		A27110000000000000000002 /* ConnectionAttemptPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionAttemptPolicy.swift; sourceTree = "<group>"; };
 		170E0A762BEF5AFF00B0EA32 /* ParsecViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParsecViewController.swift; sourceTree = "<group>"; };
 		17374D402CB8E35500EDCEE7 /* KeyCodeTranslators.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyCodeTranslators.swift; sourceTree = "<group>"; };
@@ -144,6 +150,9 @@
 		27E61A90292965FC00FF6563 /* OpenParsec */ = {
 			isa = PBXGroup;
 			children = (
+				B38220000000000000000002 /* VirtualGamepadModels.swift */,
+				B38220000000000000000004 /* VirtualGamepadOverlayView.swift */,
+				B38220000000000000000006 /* VirtualGamepadEditorHUD.swift */,
 				A27110000000000000000002 /* ConnectionAttemptPolicy.swift */,
 				E76224A02F8C017700A2F86F /* ParsecBackgroundManager.swift */,
 				E762250A2F8D0A0000A2F86F /* PictureInPictureManager.swift */,
@@ -291,6 +300,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B38220000000000000000001 /* VirtualGamepadModels.swift in Sources */,
+				B38220000000000000000003 /* VirtualGamepadOverlayView.swift in Sources */,
+				B38220000000000000000005 /* VirtualGamepadEditorHUD.swift in Sources */,
 				A27110000000000000000001 /* ConnectionAttemptPolicy.swift in Sources */,
 				FC16A7AD29A97BDA00BB70A7 /* Shared.swift in Sources */,
 				84480EBE2ADC4FDA007DE5F1 /* GameController.swift in Sources */,
