@@ -41,7 +41,7 @@ struct SettingsView: View {
 								 .padding()
 								Spacer()
 							}
-							Text("Settings")
+							Text(L("settings.title"))
 								.multilineTextAlignment(.center)
 								.foregroundColor(Color("Foreground"))
 								.font(.system(size: 20, weight: .medium))
@@ -53,9 +53,19 @@ struct SettingsView: View {
 
 					ScrollView {
 						VStack {
-							CatTitle("Touch & Mouse")
+							CatTitle(L("settings.cat.general"))
 							CatList {
-								CatItem("Touch Mode") {
+								CatItem(L("settings.language")) {
+									MultiPicker(selection: $settings.appLanguage, options: [
+										Choice(L("lang.system"), AppLanguage.system),
+										Choice("English", AppLanguage.english),
+										Choice("Русский", AppLanguage.russian)
+									])
+								}
+							}
+							CatTitle(L("settings.cat.touch"))
+							CatList {
+								CatItem(L("settings.touchMode")) {
 									MultiPicker(selection: $settings.cursorMode, options:
 									[
 										Choice("Touchpad", CursorMode.touchpad),
@@ -90,18 +100,27 @@ struct SettingsView: View {
 										.frame(width: 80)
 								}
 							}
-							CatTitle("Keyboard")
+							CatTitle(L("settings.cat.keyboard"))
 							CatList {
-								CatItem("Show Keyboard Button") {
+								CatItem(L("settings.showKeyboardBtn")) {
 									Toggle("", isOn: $settings.showKeyboardButton)
 										.frame(width: 80)
 								}
-								CatItem("Option Key as Command") {
+								CatItem(L("settings.optionAsCmd")) {
 									Toggle("", isOn: $settings.optionAsCommand)
 										.frame(width: 80)
 								}
+								CatItem(L("settings.hostLayoutKey")) {
+									MultiPicker(selection: $settings.hostLayoutShortcut, options: HostLayoutShortcut.allCases.map { Choice($0.displayName, $0) })
+								}
+								CatItem(L("settings.cyrillicMode")) {
+									MultiPicker(selection: $settings.cyrillicInputMode, options: [
+										Choice(L("kbd.cyrillic.paste"), CyrillicInputMode.smartPaste),
+										Choice(L("kbd.cyrillic.scancode"), CyrillicInputMode.scancode)
+									])
+								}
 							}
-							CatTitle("Video")
+							CatTitle(L("settings.cat.video"))
 							CatList {
 								CatItem("Renderer") {
 									SegmentPicker(selection: $settings.renderer, options: [
@@ -137,7 +156,7 @@ struct SettingsView: View {
 									])
 								}
 							}
-							CatTitle("During a Stream")
+							CatTitle(L("settings.cat.stream"))
 							CatList {
 								CatItem("Show Stream Stats") {
 									Toggle("", isOn: $settings.alwaysShowStatus)
@@ -176,7 +195,7 @@ struct SettingsView: View {
 										.frame(width: 80)
 								}
 							}
-							CatTitle("Developer")
+							CatTitle(L("settings.cat.dev"))
 							CatList {
 								CatItem("Auto Reconnect") {
 									Toggle("", isOn: $settings.autoReconnect)

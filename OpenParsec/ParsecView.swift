@@ -314,6 +314,9 @@ struct ParsecView: View {
 	@AppStorage("menuSwipeHintShown") var menuSwipeHintShown: Bool = false
 
 	@State var showKeyboard: Bool = false
+	@State var showQuickTune: Bool = false
+	@State var showDictationBar: Bool = false
+	@State var showGamepadOptionsSheet: Bool = false
 	@State var zoomEnabled: Bool = false
 	@Environment(\.verticalSizeClass) var verticalSizeClass
 
@@ -452,6 +455,26 @@ struct ParsecView: View {
 					.zIndex(4)
 			}
 
+			if showQuickTune && !gamepadStore.isEditing {
+				QuickTunePanel(
+					isPresented: $showQuickTune,
+					onOpenEditLayout: {
+						gamepadStore.isVisible = true
+						showMenu = false
+						gamepadStore.isEditing = true
+					},
+					onOpenAllOptions: {
+						showGamepadOptionsSheet = true
+					}
+				)
+				.zIndex(5)
+			}
+
+			if showDictationBar {
+				VoiceDictationBar(isPresented: $showDictationBar)
+					.zIndex(6)
+			}
+
 			if !gamepadStore.isEditing {
 			HStack(alignment: .top, spacing: 0) {
 				VStack(spacing: 6) {
@@ -506,6 +529,25 @@ struct ParsecView: View {
 									.foregroundColor(gamepadStore.isVisible ? Color.green : Color("Foreground"))
 									.padding(8)
 									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(gamepadStore.isVisible ? 0.78 : 0.45)))
+									.cornerRadius(10)
+							}
+							.padding(.leading, hudLeadingInset)
+							Spacer()
+						}
+					}
+					if !hideOverlay && gamepadStore.isVisible {
+						HStack {
+							Button(action: {
+								showQuickTune.toggle()
+								showMenu = false
+							}) {
+								Image(systemName: "slider.horizontal.3")
+									.resizable()
+									.aspectRatio(contentMode: .fit)
+									.frame(width: 24, height: 24)
+									.foregroundColor(showQuickTune ? Color(red: 0.20, green: 0.78, blue: 1.0) : Color("Foreground"))
+									.padding(10)
+									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showQuickTune ? 0.85 : 0.45)))
 									.cornerRadius(10)
 							}
 							.padding(.leading, hudLeadingInset)
@@ -588,6 +630,9 @@ struct ParsecView: View {
 		}
 		.edgesIgnoringSafeArea(.all)
 		.overlay(SettingsView(visible: $showSettings))
+		.sheet(isPresented: $showGamepadOptionsSheet) {
+			GamepadProfileOptionsSheet(isPresented: $showGamepadOptionsSheet)
+		}
 
 	}
 
@@ -596,13 +641,13 @@ struct ParsecView: View {
 			ScrollView {
 				VStack(spacing: 3) {
 					Button(action: disableOverlay) {
-						Text("Hide Buttons")
+						Text(L("menu.hideButtons"))
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
 					}
 					Button(action: toggleMute) {
-						Text("Sound: \(muted ? "OFF" : "ON")")
+						Text("\(L("menu.sound")): \(muted ? "OFF" : "ON")")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -620,7 +665,7 @@ struct ParsecView: View {
 							}
 						}
 					} label: {
-						Text("Resolution")
+						Text(L("menu.resolution"))
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -647,7 +692,7 @@ struct ParsecView: View {
 							}
 						}
 					} label: {
-						Text("Bitrate")
+						Text(L("menu.bitrate"))
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -671,19 +716,19 @@ struct ParsecView: View {
 					}
 
 					Button(action: toggleConstantFps) {
-						Text("Constant Frame Rate: \(dataModel.constantFps ? "ON" : "OFF")")
+						Text("\(L("menu.constantFps")): \(dataModel.constantFps ? "ON" : "OFF")")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
 					}
 					Button(action: toggleZoom) {
-						Text("Pinch to Zoom: \(zoomEnabled ? "ON" : "OFF")")
+						Text("\(L("menu.pinchZoom")): \(zoomEnabled ? "ON" : "OFF")")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
 					}
 					Button(action: toggleTouchMode) {
-						Text("Touch Mode: \(settingsStore.cursorMode == .direct ? "Direct" : "Touchpad")")
+						Text("\(L("menu.touchMode")): \(settingsStore.cursorMode == .direct ? "Direct" : "Touchpad")")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -691,7 +736,7 @@ struct ParsecView: View {
 					Button(action: {
 						gamepadStore.isVisible.toggle()
 					}) {
-						Text("Virtual Gamepad: \(gamepadStore.isVisible ? "ON" : "OFF")")
+						Text("\(L("menu.virtualGamepad")): \(gamepadStore.isVisible ? "ON" : "OFF")")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -699,10 +744,21 @@ struct ParsecView: View {
 					Button(action: {
 						gamepadStore.isVisible = true
 						showMenu = false
+						showQuickTune = true
+					}) {
+						Text(L("menu.quickTune"))
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						gamepadStore.isVisible = true
+						showMenu = false
+						showQuickTune = false
 						if showKeyboard { toggleKeyboard() }
 						gamepadStore.isEditing = true
 					}) {
-						Text("Edit Gamepad Layout")
+						Text(L("menu.editLayout"))
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -712,7 +768,7 @@ struct ParsecView: View {
 						p.gyro.enabled.toggle()
 						gamepadStore.activeProfile = p
 					}) {
-						Text("Gyroscope: \(gamepadStore.activeProfile.gyro.enabled ? "ON" : "OFF")")
+						Text("\(L("menu.gyroscope")): \(gamepadStore.activeProfile.gyro.enabled ? "ON" : "OFF")")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -725,7 +781,17 @@ struct ParsecView: View {
 						}
 						gamepadStore.activeProfile = p
 					}) {
-						Text("Screen Touch: \(gamepadStore.activeProfile.emptyTouchMode.displayName)")
+						Text("\(L("menu.screenTouch")): \(gamepadStore.activeProfile.emptyTouchMode.displayName)")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						showMenu = false
+						if showKeyboard { toggleKeyboard() }
+						showDictationBar = true
+					}) {
+						Text("🎤 \(L("menu.dictate"))")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -744,13 +810,13 @@ struct ParsecView: View {
 							}
 						}
 					} label: {
-						Text("Gamepad Profile: \(gamepadStore.activeProfile.name)")
+						Text("\(L("menu.profile")): \(gamepadStore.activeProfile.name)")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
 					}
 					Button(action: openSettings) {
-						Text("Settings")
+						Text(L("menu.settings"))
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -767,7 +833,7 @@ struct ParsecView: View {
 				.opacity(0.25)
 				.frame(height: 1)
 			Button(action: { disconnect()}) {
-				Text("Disconnect")
+				Text(L("menu.disconnect"))
 					.fontWeight(.semibold)
 					.foregroundColor(.red)
 					.padding(8)
@@ -910,7 +976,12 @@ struct ParsecView: View {
 			}
 		}
 
-        let keyboardShown = $showKeyboard
+		let dictationShown = $showDictationBar
+		parsecViewController.onRequestDictationBar = {
+			dictationShown.wrappedValue = true
+		}
+
+		let keyboardShown = $showKeyboard
         parsecViewController.onKeyboardVisibilityChanged = { visible in
             keyboardShown.wrappedValue = visible
         }

@@ -35,7 +35,10 @@ final class SettingsStore: ObservableObject {
 			"showConnectionLog": true,
 			"autoConnectOnLaunch": false,
 			"savedZoomEnabled": false,
-			"savedConstantFps": false
+			"savedConstantFps": false,
+			"appLanguage": AppLanguage.system.rawValue,
+			"hostLayoutShortcut": HostLayoutShortcut.altShift.rawValue,
+			"cyrillicInputMode": CyrillicInputMode.smartPaste.rawValue
 		])
 		// values saved back when saving was off would now always apply
 		if defaults.object(forKey: "saveSessionSettings") as? Bool == false {
@@ -194,6 +197,21 @@ final class SettingsStore: ObservableObject {
 		get { defaults.bool(forKey: "savedConstantFps") }
 		set { store(newValue, "savedConstantFps") }
 	}
+
+	var appLanguage: AppLanguage {
+		get { AppLanguage(rawValue: defaults.string(forKey: "appLanguage") ?? "") ?? .system }
+		set { store(newValue.rawValue, "appLanguage") }
+	}
+
+	var hostLayoutShortcut: HostLayoutShortcut {
+		get { HostLayoutShortcut(rawValue: defaults.string(forKey: "hostLayoutShortcut") ?? "") ?? .altShift }
+		set { store(newValue.rawValue, "hostLayoutShortcut") }
+	}
+
+	var cyrillicInputMode: CyrillicInputMode {
+		get { CyrillicInputMode(rawValue: defaults.string(forKey: "cyrillicInputMode") ?? "") ?? .smartPaste }
+		set { store(newValue.rawValue, "cyrillicInputMode") }
+	}
 }
 
 struct SettingsHandler {
@@ -227,4 +245,7 @@ struct SettingsHandler {
 	static var autoConnectOnLaunch: Bool { get { SettingsStore.shared.autoConnectOnLaunch } set { SettingsStore.shared.autoConnectOnLaunch = newValue } }
 	static var zoomEnabled: Bool { get { SettingsStore.shared.zoomEnabled } set { SettingsStore.shared.zoomEnabled = newValue } }
 	static var constantFps: Bool { get { SettingsStore.shared.constantFps } set { SettingsStore.shared.constantFps = newValue } }
+	static var appLanguage: AppLanguage { get { SettingsStore.shared.appLanguage } set { SettingsStore.shared.appLanguage = newValue } }
+	static var hostLayoutShortcut: HostLayoutShortcut { get { SettingsStore.shared.hostLayoutShortcut } set { SettingsStore.shared.hostLayoutShortcut = newValue } }
+	static var cyrillicInputMode: CyrillicInputMode { get { SettingsStore.shared.cyrillicInputMode } set { SettingsStore.shared.cyrillicInputMode = newValue } }
 }

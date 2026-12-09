@@ -93,6 +93,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 	private var panStartOffset: CGPoint = .zero
 	private var keyboardCoversPicture: Bool { keyboardHeight > 0 && !pinnedToKeyboard }
 	var onKeyboardVisibilityChanged: ((Bool) -> Void)?
+	var onRequestDictationBar: (() -> Void)?
 	var onMenuEdgeSwipe: (() -> Void)?
 	var onTopEdgeSwipe: (() -> Void)?
 	var menuEdgeSwipe: UIScreenEdgePanGestureRecognizer?
@@ -1403,7 +1404,8 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 
 	var keyboardType: UIKeyboardType {
 		get {
-			return .asciiCapable
+			// Use .default so iOS exposes the Globe (RU/EN language switcher) and Microphone Dictation key!
+			return .default
 		}
 		set {
 
@@ -1450,7 +1452,7 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 	}
 
 	func insertText(_ text: String) {
-		CParsec.sendVirtualKeyboardInput(text: text)
+		SmartTextDispatcher.sendText(text)
 	}
 
 	func deleteBackward() {
@@ -1485,6 +1487,23 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		buttonStackView.spacing = 8
 		buttonStackView.translatesAutoresizingMaskIntoConstraints = false
 
+		let langSwitchBtn = UIButton(type: .system)
+		langSwitchBtn.setTitle("🌐 RU/EN", for: .normal)
+		langSwitchBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+		langSwitchBtn.setTitleColor(.label, for: .normal)
+		langSwitchBtn.backgroundColor = UIColor.secondarySystemFill
+		langSwitchBtn.layer.cornerRadius = 6
+		langSwitchBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+		langSwitchBtn.addTarget(self, action: #selector(switchHostLanguageTapped), for: .touchUpInside)
+
+		let dictateBtn = UIButton(type: .system)
+		dictateBtn.setTitle("🎤", for: .normal)
+		dictateBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+		dictateBtn.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.22)
+		dictateBtn.layer.cornerRadius = 6
+		dictateBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+		dictateBtn.addTarget(self, action: #selector(dictateTapped), for: .touchUpInside)
+
 		let shiftBarButton = createKeyboardButton(displayText: "⇧", keyText: "SHIFT", isToggleable: true)
 		let windowsBarButton = createKeyboardButton(displayText: "⌘", keyText: "LGUI", isToggleable: true)
 		let tabBarButton = createKeyboardButton(displayText: "⇥", keyText: "TAB", isToggleable: false)
@@ -1509,7 +1528,7 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		let leftButton = createKeyboardButton(displayText: "←", keyText: "LEFT", isToggleable: false)
 		let rightButton = createKeyboardButton(displayText: "→", keyText: "RIGHT", isToggleable: false)
 
-		let buttons = [tabBarButton, shiftBarButton, controlBarButton, altBarButton, windowsBarButton, escapeBarButton, f1Button, f2Button, f3Button, f4Button, f5Button, f6Button, f7Button, f8Button, f9Button, f10Button, f11Button, f12Button, deleteBarButton, upButton, downButton, leftButton, rightButton]
+		let buttons: [UIView] = [langSwitchBtn, dictateBtn, tabBarButton, shiftBarButton, controlBarButton, altBarButton, windowsBarButton, escapeBarButton, f1Button, f2Button, f3Button, f4Button, f5Button, f6Button, f7Button, f8Button, f9Button, f10Button, f11Button, f12Button, deleteBarButton, upButton, downButton, leftButton, rightButton]
 
 		for button in buttons {
 			buttonStackView.addArrangedSubview(button)
@@ -1629,6 +1648,15 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 			CParsec.sendVirtualKeyboardInput(text: keyText)
 		}
 
+	}
+
+	@objc func switchHostLanguageTapped() {
+		SettingsHandler.hostLayoutShortcut.sendToHost()
+	}
+
+	@objc func dictateTapped() {
+		resignFirstResponder()
+		onRequestDictationBar?()
 	}
 
 	@objc func doneTapped() {

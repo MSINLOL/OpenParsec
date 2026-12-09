@@ -4,7 +4,7 @@ import CoreMotion
 import ParsecSDK
 import Combine
 
-final class VirtualGamepadMotionManager {
+final class VirtualGamepadMotionManager: ObservableObject {
 	static let shared = VirtualGamepadMotionManager()
 
 	private let motionManager = CMMotionManager()
@@ -12,6 +12,11 @@ final class VirtualGamepadMotionManager {
 	private var cancellables = Set<AnyCancellable>()
 
 	var onShakeDetected: (() -> Void)?
+
+	// Published live output (-1...1) for visual Gyro meter in Quick Tune & Options
+	@Published var liveX: Double = 0
+	@Published var liveY: Double = 0
+	@Published var isGateCurrentlyActive: Bool = false
 
 	// Live input gate flags updated by VirtualGamepadOverlayView
 	var isLTActive: Bool = false
@@ -25,14 +30,19 @@ final class VirtualGamepadMotionManager {
 	private var gyroWasSendingLeftStick: Bool = false
 	private let controllerId: UInt32 = 1
 
-	// Shake filter state (2 peaks within window = intentional shake, ignores casual bumps)
+	// Shake filter state
 	private var lastSpikeTime: CFTimeInterval = 0
 	private var spikeCount: Int = 0
 	private var lastShakeFireTime: CFTimeInterval = 0
 
-	// Smoothed gyro output
+	// Smoothed gyro output + mouse fractional accumulator + steering zero calibration
 	private var smoothGyroX: Double = 0
 	private var smoothGyroY: Double = 0
+	private var mouseAccumX: Double = 0
+	private var mouseAccumY: Double = 0
+	private var steerZeroAngleDeg: Double = 0
+	private var lastRawSteerAngleDeg: Double = 0
+	private var lastLivePublishTime: CFTimeInterval = 0
 
 	private init() {
 		Publishers.CombineLatest4(store.$isVisible, store.$isEditing, store.$profiles, store.$globalSettings)
@@ -52,6 +62,10 @@ final class VirtualGamepadMotionManager {
 		isSessionActive = false
 		zeroGyroOutputsIfNeeded()
 		motionManager.stopDeviceMotionUpdates()
+	}
+
+	func recenterSteering() {
+		steerZeroAngleDeg = lastRawSteerAngleDeg
 	}
 
 	func resetGates() {
@@ -140,7 +154,7 @@ final class VirtualGamepadMotionManager {
 		}
 	}
 
-	// MARK: - Gyro Engine
+	// MARK: - Gyro Engine (Fixed strong gain + deadzone boost + live meter)
 
 	private func currentInterfaceOrientation() -> UIInterfaceOrientation {
 		if let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene {
@@ -158,26 +172,36 @@ final class VirtualGamepadMotionManager {
 		}
 	}
 
+	private func publishLive(x: Double, y: Double, active: Bool) {
+		let now = CACurrentMediaTime()
+		if now - lastLivePublishTime >= 0.05 { // 20Hz UI preview meter
+			lastLivePublishTime = now
+			if abs(liveX - x) > 0.01 || abs(liveY - y) > 0.01 || isGateCurrentlyActive != active {
+				liveX = x
+				liveY = y
+				isGateCurrentlyActive = active
+			}
+		}
+	}
+
 	private func processGyro(_ motion: CMDeviceMotion, config: VirtualGyroConfig) {
-		guard ParsecBackgroundManager.shared.hasActiveConnection, isGyroGateOpen(config.activation) else {
+		let gateOpen = isGyroGateOpen(config.activation)
+		guard ParsecBackgroundManager.shared.hasActiveConnection, gateOpen else {
 			zeroGyroOutputsIfNeeded()
+			publishLive(x: 0, y: 0, active: false)
 			return
 		}
 
 		let orientation = currentInterfaceOrientation()
-		let sign: Double
-		switch orientation {
-		case .landscapeLeft: sign = -1.0
-		case .landscapeRight: sign = 1.0
-		default: sign = 1.0
-		}
+		let sign: Double = (orientation == .landscapeLeft) ? -1.0 : 1.0
 
 		switch config.target {
 		case .leftStickSteer:
-			guard !isLeftStickTouched else { return }
-			// Steering wheel tilt via gravity.y — zero gimbal lock, zero drift
 			let clampedGY = max(-1.0, min(1.0, motion.gravity.y))
-			let angleDeg = (-sign * asin(clampedGY)) * 180.0 / .pi
+			let rawAngleDeg = (-sign * asin(clampedGY)) * 180.0 / .pi
+			lastRawSteerAngleDeg = rawAngleDeg
+			let angleDeg = rawAngleDeg - steerZeroAngleDeg
+
 			let maxAngle = max(12.0, min(75.0, config.maxSteerAngleDegrees))
 			var norm = max(-1.0, min(1.0, angleDeg / maxAngle))
 			if abs(norm) < config.deadzone {
@@ -187,13 +211,15 @@ final class VirtualGamepadMotionManager {
 				norm = s * ((abs(norm) - config.deadzone) / max(0.01, 1.0 - config.deadzone))
 			}
 			if config.invertX { norm = -norm }
-			smoothGyroX = smoothGyroX * 0.35 + norm * 0.65
+			smoothGyroX = smoothGyroX * 0.25 + norm * 0.75
+			publishLive(x: smoothGyroX, y: 0, active: true)
+
+			guard !isLeftStickTouched else { return }
 			let ix = Int16(max(-32767, min(32767, Int(round(smoothGyroX * 32767.0)))))
 			CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_LX, ix)
 			gyroWasSendingLeftStick = true
 
 		case .rightStick:
-			guard !isRightStickTouched else { return }
 			let rate = motion.rotationRate
 			var rawX: Double
 			var rawY: Double
@@ -201,7 +227,8 @@ final class VirtualGamepadMotionManager {
 				rawX = -rate.y
 				rawY = -rate.x
 			} else {
-				rawX = -sign * rate.x
+				// Combine yaw around device X and subtle Z roll-yaw for natural handheld aiming
+				rawX = -sign * (rate.x * 0.85 + rate.z * 0.35)
 				rawY = sign * rate.y
 			}
 
@@ -210,11 +237,27 @@ final class VirtualGamepadMotionManager {
 			if config.invertX { rawX = -rawX }
 			if config.invertY { rawY = -rawY }
 
-			let nx = max(-1.0, min(1.0, rawX * config.sensitivityX * 0.38))
-			let ny = max(-1.0, min(1.0, rawY * config.sensitivityY * 0.38))
-			smoothGyroX = smoothGyroX * 0.3 + nx * 0.7
-			smoothGyroY = smoothGyroY * 0.3 + ny * 0.7
+			// Strong responsive gain + radial deadzone boost so PC games immediately respond
+			var nx = rawX * config.sensitivityX * 0.85
+			var ny = rawY * config.sensitivityY * 0.85
+			let mag = hypot(nx, ny)
+			if mag > 0.02 {
+				let clamped = min(1.0, mag)
+				let dzBoost = 0.16
+				let boosted = dzBoost + clamped * (1.0 - dzBoost)
+				let sc = boosted / mag
+				nx *= sc
+				ny *= sc
+			} else {
+				nx = 0
+				ny = 0
+			}
 
+			smoothGyroX = smoothGyroX * 0.22 + max(-1.0, min(1.0, nx)) * 0.78
+			smoothGyroY = smoothGyroY * 0.22 + max(-1.0, min(1.0, ny)) * 0.78
+			publishLive(x: smoothGyroX, y: smoothGyroY, active: true)
+
+			guard !isRightStickTouched else { return }
 			let ix = Int16(max(-32767, min(32767, Int(round(smoothGyroX * 32767.0)))))
 			let iy = Int16(max(-32767, min(32767, Int(round(smoothGyroY * 32767.0)))))
 			CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RX, ix)
@@ -229,7 +272,7 @@ final class VirtualGamepadMotionManager {
 				rawX = -rate.y
 				rawY = -rate.x
 			} else {
-				rawX = -sign * rate.x
+				rawX = -sign * (rate.x * 0.85 + rate.z * 0.35)
 				rawY = sign * rate.y
 			}
 			if abs(rawX) < config.deadzone { rawX = 0 }
@@ -237,8 +280,14 @@ final class VirtualGamepadMotionManager {
 			if config.invertX { rawX = -rawX }
 			if config.invertY { rawY = -rawY }
 
-			let dx = Int32(round(rawX * config.sensitivityX * 12.0))
-			let dy = Int32(round(rawY * config.sensitivityY * 12.0))
+			publishLive(x: max(-1, min(1, rawX * 0.5)), y: max(-1, min(1, rawY * 0.5)), active: true)
+
+			mouseAccumX += rawX * config.sensitivityX * 26.0
+			mouseAccumY += rawY * config.sensitivityY * 26.0
+			let dx = Int32(mouseAccumX.rounded(.towardZero))
+			let dy = Int32(mouseAccumY.rounded(.towardZero))
+			mouseAccumX -= Double(dx)
+			mouseAccumY -= Double(dy)
 			if dx != 0 || dy != 0 {
 				CParsec.sendMouseDelta(dx, dy)
 			}
@@ -248,6 +297,8 @@ final class VirtualGamepadMotionManager {
 	private func zeroGyroOutputsIfNeeded() {
 		smoothGyroX = 0
 		smoothGyroY = 0
+		mouseAccumX = 0
+		mouseAccumY = 0
 		guard ParsecBackgroundManager.shared.hasActiveConnection else {
 			gyroWasSendingRightStick = false
 			gyroWasSendingLeftStick = false

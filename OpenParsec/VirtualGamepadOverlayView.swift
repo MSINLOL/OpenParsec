@@ -6,7 +6,7 @@ final class VirtualGamepadOverlayView: UIView {
 
 	private enum TouchRole {
 		case control(UUID, VirtualControlKind)
-		case emptyRightStickAim
+		case emptyTouchCamera(VirtualTrackpadMode)
 	}
 
 	private struct ActiveTouchState {
@@ -25,9 +25,6 @@ final class VirtualGamepadOverlayView: UIView {
 		var didSwipeLockThisTouch: Bool = false
 		var radialSelectedIndex: Int? = nil
 		var radialCenter: CGPoint = .zero
-		// Touch-to-right-stick velocity state
-		var touchAimX: Double = 0
-		var touchAimY: Double = 0
 	}
 
 	private enum DPadDirection: Hashable {
@@ -47,10 +44,14 @@ final class VirtualGamepadOverlayView: UIView {
 	private var pressedMouseButtons: Set<UInt32> = []
 	private var activeTriggers: Set<VirtualTriggerSide> = []
 	private var activeStickAxes: Set<VirtualStickMode> = []
-	private var touchAimSendingRightStick: Bool = false
 
-	// DisplayLink for smooth touch-to-right-stick decay when finger pauses
-	private var aimDecayLink: CADisplayLink?
+	// Fixed-timestep 60/120Hz One-Euro Touch Camera translation layer
+	private let cameraEngine = TouchCameraEngine()
+	private var cameraOwnerTouchId: ObjectIdentifier? = nil
+
+	// Turbo / Rapid-Fire timers per control
+	private var turboTimers: [UUID: Timer] = [:]
+	private var turboTogglePhase: [UUID: Bool] = [:]
 
 	// Edit mode drag state
 	private var draggingControlId: UUID?
@@ -78,7 +79,8 @@ final class VirtualGamepadOverlayView: UIView {
 	}
 
 	deinit {
-		stopAimDecayLink()
+		cameraEngine.end()
+		stopAllTurboTimers()
 	}
 
 	private func commonInit() {
@@ -231,17 +233,25 @@ final class VirtualGamepadOverlayView: UIView {
 						if item.behavior == .toggle {
 							if lockedControlIds.contains(item.id) {
 								lockedControlIds.remove(item.id)
+								stopTurbo(for: item.id, action: action)
 								sendAction(action, pressed: false)
 							} else {
 								lockedControlIds.insert(item.id)
-								sendAction(action, pressed: true)
+								if item.turboEnabled {
+									startTurbo(for: item, action: action)
+								} else {
+									sendAction(action, pressed: true)
+								}
 							}
 						} else {
 							// If it was swipe-locked, tapping again unlocks it
 							if lockedControlIds.contains(item.id) {
 								lockedControlIds.remove(item.id)
-								state.didSwipeLockThisTouch = true // prevent instant re-press on release
+								state.didSwipeLockThisTouch = true
+								stopTurbo(for: item.id, action: action)
 								sendAction(action, pressed: false)
+							} else if item.turboEnabled {
+								startTurbo(for: item, action: action)
 							} else {
 								if case .gamepadTrigger(let side) = action, item.analogTriggerSlide {
 									let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: true)
@@ -269,9 +279,16 @@ final class VirtualGamepadOverlayView: UIView {
 					updateDPad(mode: mode, item: item, rect: rect, point: pt, state: &state, haptics: haptics)
 
 				case .trackpad:
-					if item.trackpadMode == .rightStick {
-						ensureAimDecayLink()
-					}
+					cameraOwnerTouchId = tid
+					cameraEngine.begin(params: TouchCameraEngine.Params(
+						mode: item.trackpadMode,
+						sensitivityX: item.trackpadSensitivityX,
+						sensitivityY: item.trackpadSensitivityY,
+						smoothing: item.trackpadSmoothing,
+						acceleration: item.trackpadAcceleration,
+						deadzoneBoost: item.trackpadDeadzoneBoost,
+						invertY: item.trackpadInvertY
+					))
 
 				case .radialMenu:
 					let wheelRadius: CGFloat = 112
@@ -282,10 +299,11 @@ final class VirtualGamepadOverlayView: UIView {
 				}
 
 				activeTouches[tid] = state
-			} else if profile.emptyTouchMode == .rightStickAim {
-				// Empty space Touch-to-Right-Stick Camera Aim!
+			} else if profile.emptyTouchMode == .rightStickAim || profile.emptyTouchMode == .directMouseLook {
+				// Empty space Touch Camera (Smooth Right-Stick 120Hz OR Direct Mouse 1:1!)
+				let mode: VirtualTrackpadMode = (profile.emptyTouchMode == .directMouseLook) ? .mouse : .rightStick
 				let state = ActiveTouchState(
-					role: .emptyRightStickAim,
+					role: .emptyTouchCamera(mode),
 					startPoint: pt,
 					currentPoint: pt,
 					lastPoint: pt,
@@ -294,7 +312,16 @@ final class VirtualGamepadOverlayView: UIView {
 					stickOrigin: pt
 				)
 				activeTouches[tid] = state
-				ensureAimDecayLink()
+				cameraOwnerTouchId = tid
+				cameraEngine.begin(params: TouchCameraEngine.Params(
+					mode: mode,
+					sensitivityX: profile.emptyTouchAim.sensitivityX,
+					sensitivityY: profile.emptyTouchAim.sensitivityY,
+					smoothing: profile.emptyTouchAim.smoothing,
+					acceleration: profile.emptyTouchAim.acceleration,
+					deadzoneBoost: profile.emptyTouchAim.stickDeadzoneBoost,
+					invertY: profile.emptyTouchAim.invertY
+				))
 			}
 		}
 
@@ -332,26 +359,29 @@ final class VirtualGamepadOverlayView: UIView {
 			let tid = ObjectIdentifier(touch)
 			guard var state = activeTouches[tid] else { continue }
 			let pt = touch.location(in: self)
-			let dt = max(0.004, min(0.05, now - state.lastMoveTime))
 			state.lastPoint = state.currentPoint
 			state.currentPoint = pt
 			state.lastMoveTime = now
 
 			switch state.role {
-			case .emptyRightStickAim:
+			case .emptyTouchCamera(let mode):
 				let dx = pt.x - state.lastPoint.x
 				let dy = pt.y - state.lastPoint.y
 				if hypot(pt.x - state.startPoint.x, pt.y - state.startPoint.y) > 6 {
 					state.didMoveTrackpad = true
 				}
-				updateTouchAimRightStick(
-					dx: dx, dy: dy, dt: dt,
-					sensX: profile.emptyTouchAim.sensitivityX,
-					sensY: profile.emptyTouchAim.sensitivityY,
-					deadzoneBoost: profile.emptyTouchAim.stickDeadzoneBoost,
-					invertY: profile.emptyTouchAim.invertY,
-					state: &state
-				)
+				if cameraOwnerTouchId == tid {
+					cameraEngine.updateParams(TouchCameraEngine.Params(
+						mode: mode,
+						sensitivityX: profile.emptyTouchAim.sensitivityX,
+						sensitivityY: profile.emptyTouchAim.sensitivityY,
+						smoothing: profile.emptyTouchAim.smoothing,
+						acceleration: profile.emptyTouchAim.acceleration,
+						deadzoneBoost: profile.emptyTouchAim.stickDeadzoneBoost,
+						invertY: profile.emptyTouchAim.invertY
+					))
+					cameraEngine.accumulate(dx: dx, dy: dy)
+				}
 
 			case .control(let controlId, _):
 				guard let item = profile.controls.first(where: { $0.id == controlId }) else { continue }
@@ -394,24 +424,17 @@ final class VirtualGamepadOverlayView: UIView {
 					if hypot(pt.x - state.startPoint.x, pt.y - state.startPoint.y) > 6 {
 						state.didMoveTrackpad = true
 					}
-					switch item.trackpadMode {
-					case .rightStick:
-						updateTouchAimRightStick(
-							dx: dx, dy: dy, dt: dt,
-							sensX: item.trackpadSensitivityX,
-							sensY: item.trackpadSensitivityY,
+					if cameraOwnerTouchId == tid {
+						cameraEngine.updateParams(TouchCameraEngine.Params(
+							mode: item.trackpadMode,
+							sensitivityX: item.trackpadSensitivityX,
+							sensitivityY: item.trackpadSensitivityY,
+							smoothing: item.trackpadSmoothing,
+							acceleration: item.trackpadAcceleration,
 							deadzoneBoost: item.trackpadDeadzoneBoost,
-							invertY: item.trackpadInvertY,
-							state: &state
-						)
-					case .mouse:
-						if abs(dx) > 0.01 || abs(dy) > 0.01 {
-							let sendX = Int32(round(Double(dx) * item.trackpadSensitivityX * SettingsHandler.mouseSensitivity))
-							let sendY = Int32(round(Double(dy) * item.trackpadSensitivityY * SettingsHandler.mouseSensitivity * (item.trackpadInvertY ? -1.0 : 1.0)))
-							if sendX != 0 || sendY != 0 {
-								CParsec.sendMouseDelta(sendX, sendY)
-							}
-						}
+							invertY: item.trackpadInvertY
+						))
+						cameraEngine.accumulate(dx: dx, dy: dy)
 					}
 
 				case .radialMenu:
@@ -473,8 +496,11 @@ final class VirtualGamepadOverlayView: UIView {
 			guard let state = activeTouches.removeValue(forKey: tid) else { continue }
 
 			switch state.role {
-			case .emptyRightStickAim:
-				releaseTouchAimRightStickIfUnused()
+			case .emptyTouchCamera:
+				if cameraOwnerTouchId == tid {
+					cameraOwnerTouchId = nil
+					cameraEngine.end()
+				}
 				if !cancelled && !state.didMoveTrackpad && (now - state.startTime) < 0.22,
 				   let tapAction = profile.emptyTouchAim.tapAction {
 					fireMomentaryAction(tapAction)
@@ -491,6 +517,7 @@ final class VirtualGamepadOverlayView: UIView {
 								return false
 							}
 							if !stillHeld {
+								stopTurbo(for: item.id, action: action)
 								sendAction(action, pressed: false)
 							}
 						}
@@ -503,8 +530,9 @@ final class VirtualGamepadOverlayView: UIView {
 					releaseDPad(mode: mode, directions: state.activeDirections)
 
 				case .trackpad:
-					if item?.trackpadMode == .rightStick {
-						releaseTouchAimRightStickIfUnused()
+					if cameraOwnerTouchId == tid {
+						cameraOwnerTouchId = nil
+						cameraEngine.end()
 					}
 					if !cancelled && !state.didMoveTrackpad && (now - state.startTime) < 0.24 {
 						if let tapAction = item?.trackpadTapAction {
@@ -527,9 +555,6 @@ final class VirtualGamepadOverlayView: UIView {
 			}
 		}
 
-		if !hasAnyRightStickTouchAim() {
-			stopAimDecayLink()
-		}
 		syncMotionGates()
 		setNeedsDisplay()
 	}
@@ -550,125 +575,36 @@ final class VirtualGamepadOverlayView: UIView {
 		}
 	}
 
-	// MARK: - Touch-to-Right-Stick Camera Aim Engine
+	// MARK: - Turbo / Rapid Fire Engine
 
-	private func updateTouchAimRightStick(
-		dx: CGFloat, dy: CGFloat, dt: CFTimeInterval,
-		sensX: Double, sensY: Double, deadzoneBoost: Double, invertY: Bool,
-		state: inout ActiveTouchState
-	) {
-		guard ParsecBackgroundManager.shared.hasActiveConnection else { return }
-		let vx = Double(dx) / dt
-		let vy = Double(dy) / dt
-		let refSpeed = 680.0
-
-		var nx = (vx / refSpeed) * sensX
-		var ny = (vy / refSpeed) * sensY * (invertY ? -1.0 : 1.0)
-
-		// Apply deadzone boost so micro-aim movements clear PC game stick deadzones
-		let mag = hypot(nx, ny)
-		if mag > 0.012 {
-			let clamped = min(1.0, mag)
-			let boosted = deadzoneBoost + clamped * (1.0 - deadzoneBoost)
-			let scale = boosted / mag
-			nx *= scale
-			ny *= scale
-		} else {
-			nx = 0
-			ny = 0
+	private func startTurbo(for item: VirtualControlItem, action: VirtualControlAction) {
+		stopTurbo(for: item.id, action: action)
+		let hz = max(3.0, min(20.0, item.turboHz))
+		let halfPeriod = 0.5 / hz
+		turboTogglePhase[item.id] = true
+		sendAction(action, pressed: true)
+		let timer = Timer.scheduledTimer(withTimeInterval: halfPeriod, repeats: true) { [weak self] _ in
+			guard let self = self else { return }
+			let nextDown = !(self.turboTogglePhase[item.id] ?? false)
+			self.turboTogglePhase[item.id] = nextDown
+			self.sendAction(action, pressed: nextDown)
 		}
-
-		// Light exponential smoothing for silky camera motion
-		state.touchAimX = state.touchAimX * 0.25 + max(-1.0, min(1.0, nx)) * 0.75
-		state.touchAimY = state.touchAimY * 0.25 + max(-1.0, min(1.0, ny)) * 0.75
-
-		let ix = Int16(max(-32767, min(32767, Int(round(state.touchAimX * 32767.0)))))
-		let iy = Int16(max(-32767, min(32767, Int(round(state.touchAimY * 32767.0)))))
-		CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RX, ix)
-		CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RY, iy)
-		touchAimSendingRightStick = true
+		turboTimers[item.id] = timer
 	}
 
-	private func ensureAimDecayLink() {
-		guard aimDecayLink == nil else { return }
-		let link = CADisplayLink(target: self, selector: #selector(onAimDecayTick))
-		link.add(to: .main, forMode: .common)
-		aimDecayLink = link
-	}
-
-	private func stopAimDecayLink() {
-		aimDecayLink?.invalidate()
-		aimDecayLink = nil
-	}
-
-	@objc private func onAimDecayTick() {
-		guard touchAimSendingRightStick else { return }
-		let now = CACurrentMediaTime()
-		var anyActive = false
-		var needsZero = false
-
-		for (tid, var st) in activeTouches {
-			let isTouchAim: Bool
-			switch st.role {
-			case .emptyRightStickAim:
-				isTouchAim = true
-			case .control(let cid, .trackpad):
-				isTouchAim = store.activeProfile.controls.first(where: { $0.id == cid })?.trackpadMode == .rightStick
-			default:
-				isTouchAim = false
-			}
-			guard isTouchAim else { continue }
-			anyActive = true
-			if now - st.lastMoveTime > 0.032 {
-				st.touchAimX *= 0.45
-				st.touchAimY *= 0.45
-				if abs(st.touchAimX) < 0.02 && abs(st.touchAimY) < 0.02 {
-					st.touchAimX = 0
-					st.touchAimY = 0
-					needsZero = true
-				} else if ParsecBackgroundManager.shared.hasActiveConnection {
-					let ix = Int16(max(-32767, min(32767, Int(round(st.touchAimX * 32767.0)))))
-					let iy = Int16(max(-32767, min(32767, Int(round(st.touchAimY * 32767.0)))))
-					CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RX, ix)
-					CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RY, iy)
-				}
-				activeTouches[tid] = st
-			}
-		}
-
-		if needsZero || !anyActive {
-			if ParsecBackgroundManager.shared.hasActiveConnection {
-				CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RX, 0)
-				CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RY, 0)
-			}
-			touchAimSendingRightStick = false
-			if !anyActive { stopAimDecayLink() }
+	private func stopTurbo(for id: UUID, action: VirtualControlAction? = nil) {
+		turboTimers[id]?.invalidate()
+		turboTimers.removeValue(forKey: id)
+		turboTogglePhase.removeValue(forKey: id)
+		if let action = action {
+			sendAction(action, pressed: false)
 		}
 	}
 
-	private func hasAnyRightStickTouchAim() -> Bool {
-		for st in activeTouches.values {
-			switch st.role {
-			case .emptyRightStickAim:
-				return true
-			case .control(let cid, .trackpad):
-				if store.activeProfile.controls.first(where: { $0.id == cid })?.trackpadMode == .rightStick {
-					return true
-				}
-			default:
-				break
-			}
-		}
-		return false
-	}
-
-	private func releaseTouchAimRightStickIfUnused() {
-		guard !hasAnyRightStickTouchAim(), touchAimSendingRightStick else { return }
-		touchAimSendingRightStick = false
-		if ParsecBackgroundManager.shared.hasActiveConnection {
-			CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RX, 0)
-			CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RY, 0)
-		}
+	private func stopAllTurboTimers() {
+		for (_, t) in turboTimers { t.invalidate() }
+		turboTimers.removeAll()
+		turboTogglePhase.removeAll()
 	}
 
 	// MARK: - Motion Gates Sync
@@ -676,15 +612,12 @@ final class VirtualGamepadOverlayView: UIView {
 	private func syncMotionGates() {
 		motion.isLTActive = activeTriggers.contains(.lt)
 		motion.isRTActive = activeTriggers.contains(.rt)
-		motion.isAimTouchActive = hasAnyRightStickTouchAim() || activeTouches.values.contains {
-			if case .control(_, .trackpad) = $0.role { return true }
-			return false
-		}
+		motion.isAimTouchActive = (cameraOwnerTouchId != nil)
 		motion.isLeftStickTouched = activeTouches.values.contains {
 			if case .control(_, .thumbstick(.leftStick)) = $0.role { return true }
 			return false
 		}
-		motion.isRightStickTouched = touchAimSendingRightStick || activeTouches.values.contains {
+		motion.isRightStickTouched = cameraEngine.isDrivingRightStick || activeTouches.values.contains {
 			if case .control(_, .thumbstick(.rightStick)) = $0.role { return true }
 			return false
 		}
@@ -693,7 +626,9 @@ final class VirtualGamepadOverlayView: UIView {
 	// MARK: - Input Dispatch
 
 	func releaseAllInputs() {
-		stopAimDecayLink()
+		stopAllTurboTimers()
+		cameraOwnerTouchId = nil
+		cameraEngine.end()
 		activeTouches.removeAll()
 		lockedControlIds.removeAll()
 
@@ -716,10 +651,6 @@ final class VirtualGamepadOverlayView: UIView {
 					break
 				}
 			}
-			if touchAimSendingRightStick {
-				CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RX, 0)
-				CParsec.sendGameControllerAxisMessage(controllerId: controllerId, GAMEPAD_AXIS_RY, 0)
-			}
 			for keyCode in pressedKeyCodes {
 				CParsec.sendKeyboardMessage(keyCode: keyCode, pressed: false)
 			}
@@ -728,7 +659,6 @@ final class VirtualGamepadOverlayView: UIView {
 			}
 		}
 
-		touchAimSendingRightStick = false
 		pressedGamepadButtons.removeAll()
 		activeTriggers.removeAll()
 		activeStickAxes.removeAll()

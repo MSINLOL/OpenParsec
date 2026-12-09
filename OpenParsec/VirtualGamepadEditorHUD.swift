@@ -33,7 +33,7 @@ struct VirtualGamepadEditorHUD: View {
 			} else {
 				VStack {
 					Spacer()
-					Text("Drag controls to move • Tap any control to tune, duplicate or delete")
+					Text(L("gp.editHint"))
 						.font(.system(size: 12, weight: .medium))
 						.foregroundColor(.white.opacity(0.92))
 						.padding(.horizontal, 14)
@@ -95,7 +95,7 @@ struct VirtualGamepadEditorHUD: View {
 				HStack(spacing: 4) {
 					Image(systemName: "plus.circle.fill")
 						.font(.system(size: 13))
-					Text("Add")
+					Text(L("gp.add"))
 						.font(.system(size: 12, weight: .semibold))
 				}
 				.foregroundColor(.white)
@@ -113,7 +113,7 @@ struct VirtualGamepadEditorHUD: View {
 				HStack(spacing: 4) {
 					Image(systemName: "gyroscope")
 						.font(.system(size: 12))
-					Text(store.activeProfile.gyro.enabled ? "Gyro ON" : "Gyro")
+					Text(store.activeProfile.gyro.enabled ? L("gp.gyroOn") : L("gp.gyro"))
 						.font(.system(size: 11, weight: .semibold))
 				}
 				.foregroundColor(store.activeProfile.gyro.enabled ? .black : .white)
@@ -137,7 +137,7 @@ struct VirtualGamepadEditorHUD: View {
 				store.save()
 				store.isEditing = false
 			}) {
-				Text("Done")
+				Text(L("gp.done"))
 					.font(.system(size: 12, weight: .bold))
 					.foregroundColor(.black)
 					.padding(.horizontal, 13)
@@ -170,7 +170,7 @@ struct VirtualGamepadEditorHUD: View {
 					HStack(spacing: 4) {
 						Image(systemName: "tuningfork")
 							.font(.system(size: 11))
-						Text("Tune")
+						Text(L("gp.tune"))
 							.font(.system(size: 12, weight: .semibold))
 					}
 					.foregroundColor(.black)
@@ -282,6 +282,7 @@ struct ControlPrecisionInspectorSheet: View {
 
 	@State private var newSliceLabel: String = ""
 	@State private var newSliceActionIndex: Int = 0
+	@State private var rebindIndex: Int = 0
 
 	private var control: VirtualControlItem? {
 		store.activeProfile.controls.first(where: { $0.id == controlId })
@@ -310,11 +311,29 @@ struct ControlPrecisionInspectorSheet: View {
 
 							VStack(alignment: .leading) {
 								HStack {
-									Text("Scale")
+									Text(L("gp.size"))
 									Spacer()
 									Text("\(Int(round(item.scale * 100)))%").foregroundColor(.secondary)
 								}
-								Slider(value: Binding(get: { item.scale }, set: { v in update { $0.scale = v } }), in: 0.50...2.2)
+								Slider(value: Binding(get: { item.scale }, set: { v in update { $0.scale = v } }), in: 0.45...2.4)
+							}
+
+							VStack(alignment: .leading) {
+								HStack {
+									Text(L("gp.width"))
+									Spacer()
+									Text("\(Int(round(item.widthScale * 100)))%").foregroundColor(.secondary)
+								}
+								Slider(value: Binding(get: { item.widthScale }, set: { v in update { $0.widthScale = v } }), in: 0.45...2.8)
+							}
+
+							VStack(alignment: .leading) {
+								HStack {
+									Text(L("gp.height"))
+									Spacer()
+									Text("\(Int(round(item.heightScale * 100)))%").foregroundColor(.secondary)
+								}
+								Slider(value: Binding(get: { item.heightScale }, set: { v in update { $0.heightScale = v } }), in: 0.45...2.8)
 							}
 
 							VStack(alignment: .leading) {
@@ -386,6 +405,38 @@ struct ControlPrecisionInspectorSheet: View {
 					Text("Slide finger vertically to modulate throttle/brake analog level smoothly.")
 						.font(.caption)
 						.foregroundColor(.secondary)
+				}
+
+				Toggle(L("gp.turbo"), isOn: Binding(
+					get: { item.turboEnabled },
+					set: { v in update { $0.turboEnabled = v } }
+				))
+
+				if item.turboEnabled {
+					VStack(alignment: .leading) {
+						HStack {
+							Text(L("gp.turboRate"))
+							Spacer()
+							Text("\(Int(round(item.turboHz))) Hz").foregroundColor(.secondary)
+						}
+						Slider(value: Binding(get: { item.turboHz }, set: { v in update { $0.turboHz = v } }), in: 3.0...20.0, step: 1.0)
+					}
+				}
+			}
+
+			Section(header: Text(L("gp.rebindAction"))) {
+				let choices = RebindActionChoice.all
+				Picker("Action", selection: $rebindIndex) {
+					ForEach(0..<choices.count, id: \.self) { idx in
+						Text(choices[idx].title).tag(idx)
+					}
+				}
+				Button("Apply Action to This Button") {
+					let chosen = choices[rebindIndex]
+					update {
+						$0.action = chosen.action
+						$0.label = chosen.shortLabel
+					}
 				}
 			}
 
@@ -481,7 +532,7 @@ struct ControlPrecisionInspectorSheet: View {
 						Spacer()
 						Text(String(format: "%.2fx", item.trackpadSensitivityX)).foregroundColor(.secondary)
 					}
-					Slider(value: Binding(get: { item.trackpadSensitivityX }, set: { v in update { $0.trackpadSensitivityX = v } }), in: 0.30...4.0)
+					Slider(value: Binding(get: { item.trackpadSensitivityX }, set: { v in update { $0.trackpadSensitivityX = v } }), in: 0.40...8.0)
 				}
 
 				VStack(alignment: .leading) {
@@ -490,10 +541,28 @@ struct ControlPrecisionInspectorSheet: View {
 						Spacer()
 						Text(String(format: "%.2fx", item.trackpadSensitivityY)).foregroundColor(.secondary)
 					}
-					Slider(value: Binding(get: { item.trackpadSensitivityY }, set: { v in update { $0.trackpadSensitivityY = v } }), in: 0.30...4.0)
+					Slider(value: Binding(get: { item.trackpadSensitivityY }, set: { v in update { $0.trackpadSensitivityY = v } }), in: 0.40...8.0)
+				}
+
+				VStack(alignment: .leading) {
+					HStack {
+						Text("One-Euro Smoothing")
+						Spacer()
+						Text("\(Int(round(item.trackpadSmoothing * 100)))%").foregroundColor(.secondary)
+					}
+					Slider(value: Binding(get: { item.trackpadSmoothing }, set: { v in update { $0.trackpadSmoothing = v } }), in: 0.0...1.0)
 				}
 
 				if item.trackpadMode == .rightStick {
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Flick Acceleration")
+							Spacer()
+							Text("\(Int(round(item.trackpadAcceleration * 100)))%").foregroundColor(.secondary)
+						}
+						Slider(value: Binding(get: { item.trackpadAcceleration }, set: { v in update { $0.trackpadAcceleration = v } }), in: 0.0...1.0)
+					}
+
 					VStack(alignment: .leading) {
 						HStack {
 							Text("Game Deadzone Boost")
@@ -609,6 +678,29 @@ struct ControlPrecisionInspectorSheet: View {
 		case 5: return .gamepadTrigger(.rt)
 		default: return nil
 		}
+	}
+}
+
+private struct RebindActionChoice {
+	let title: String
+	let shortLabel: String
+	let action: VirtualControlAction
+
+	static var all: [RebindActionChoice] {
+		var list: [RebindActionChoice] = []
+		for t in VirtualTriggerSide.allCases {
+			list.append(RebindActionChoice(title: "Trigger \(t.defaultLabel)", shortLabel: t.defaultLabel, action: .gamepadTrigger(t)))
+		}
+		for b in VirtualGamepadButton.allCases {
+			list.append(RebindActionChoice(title: "Gamepad \(b.defaultLabel)", shortLabel: b.defaultLabel, action: .gamepadButton(b)))
+		}
+		for m in VirtualMouseButton.allCases {
+			list.append(RebindActionChoice(title: "Mouse \(m.defaultLabel)", shortLabel: m.defaultLabel, action: .mouseButton(m)))
+		}
+		for k in VirtualKeyboardKeySpec.catalog {
+			list.append(RebindActionChoice(title: "Key \(k.label)", shortLabel: k.label, action: .keyboardKey(keyCode: k.keyCode, keyName: k.label)))
+		}
+		return list
 	}
 }
 
@@ -1117,7 +1209,7 @@ struct GamepadProfileOptionsSheet: View {
 						}
 					}
 
-					if store.activeProfile.emptyTouchMode == .rightStickAim {
+					if store.activeProfile.emptyTouchMode == .rightStickAim || store.activeProfile.emptyTouchMode == .directMouseLook {
 						VStack(alignment: .leading) {
 							HStack {
 								Text("Touch Aim Sensitivity X")
@@ -1129,7 +1221,7 @@ struct GamepadProfileOptionsSheet: View {
 									get: { store.activeProfile.emptyTouchAim.sensitivityX },
 									set: { val in var p = store.activeProfile; p.emptyTouchAim.sensitivityX = val; store.activeProfile = p }
 								),
-								in: 0.30...4.0
+								in: 0.40...8.0
 							)
 						}
 
@@ -1144,23 +1236,55 @@ struct GamepadProfileOptionsSheet: View {
 									get: { store.activeProfile.emptyTouchAim.sensitivityY },
 									set: { val in var p = store.activeProfile; p.emptyTouchAim.sensitivityY = val; store.activeProfile = p }
 								),
-								in: 0.30...4.0
+								in: 0.40...8.0
 							)
 						}
 
 						VStack(alignment: .leading) {
 							HStack {
-								Text("Game Deadzone Boost")
+								Text("One-Euro Smoothing")
 								Spacer()
-								Text("\(Int(round(store.activeProfile.emptyTouchAim.stickDeadzoneBoost * 100)))%").foregroundColor(.secondary)
+								Text("\(Int(round(store.activeProfile.emptyTouchAim.smoothing * 100)))%").foregroundColor(.secondary)
 							}
 							Slider(
 								value: Binding(
-									get: { store.activeProfile.emptyTouchAim.stickDeadzoneBoost },
-									set: { val in var p = store.activeProfile; p.emptyTouchAim.stickDeadzoneBoost = val; store.activeProfile = p }
+									get: { store.activeProfile.emptyTouchAim.smoothing },
+									set: { val in var p = store.activeProfile; p.emptyTouchAim.smoothing = val; store.activeProfile = p }
 								),
-								in: 0.0...0.35
+								in: 0.0...1.0
 							)
+						}
+
+						if store.activeProfile.emptyTouchMode == .rightStickAim {
+							VStack(alignment: .leading) {
+								HStack {
+									Text("Flick Acceleration")
+									Spacer()
+									Text("\(Int(round(store.activeProfile.emptyTouchAim.acceleration * 100)))%").foregroundColor(.secondary)
+								}
+								Slider(
+									value: Binding(
+										get: { store.activeProfile.emptyTouchAim.acceleration },
+										set: { val in var p = store.activeProfile; p.emptyTouchAim.acceleration = val; store.activeProfile = p }
+									),
+									in: 0.0...1.0
+								)
+							}
+
+							VStack(alignment: .leading) {
+								HStack {
+									Text("Game Deadzone Boost")
+									Spacer()
+									Text("\(Int(round(store.activeProfile.emptyTouchAim.stickDeadzoneBoost * 100)))%").foregroundColor(.secondary)
+								}
+								Slider(
+									value: Binding(
+										get: { store.activeProfile.emptyTouchAim.stickDeadzoneBoost },
+										set: { val in var p = store.activeProfile; p.emptyTouchAim.stickDeadzoneBoost = val; store.activeProfile = p }
+									),
+									in: 0.0...0.35
+								)
+							}
 						}
 
 						Toggle("Invert Touch Aim Y", isOn: Binding(
@@ -1177,6 +1301,16 @@ struct GamepadProfileOptionsSheet: View {
 					))
 
 					if store.activeProfile.gyro.enabled {
+						HStack {
+							Text("Live Gyro Test")
+							Spacer()
+							LiveGyroMeterView(active: true)
+							Button(L("gp.recenter")) {
+								VirtualGamepadMotionManager.shared.recenterSteering()
+							}
+							.padding(.leading, 8)
+						}
+
 						Picker("Gyro Output", selection: Binding(
 							get: { store.activeProfile.gyro.target },
 							set: { val in var p = store.activeProfile; p.gyro.target = val; store.activeProfile = p }
@@ -1222,7 +1356,7 @@ struct GamepadProfileOptionsSheet: View {
 										get: { store.activeProfile.gyro.sensitivityX },
 										set: { val in var p = store.activeProfile; p.gyro.sensitivityX = val; store.activeProfile = p }
 									),
-									in: 0.30...4.0
+									in: 0.40...6.0
 								)
 							}
 
@@ -1237,7 +1371,7 @@ struct GamepadProfileOptionsSheet: View {
 										get: { store.activeProfile.gyro.sensitivityY },
 										set: { val in var p = store.activeProfile; p.gyro.sensitivityY = val; store.activeProfile = p }
 									),
-									in: 0.30...4.0
+									in: 0.40...6.0
 								)
 							}
 						}

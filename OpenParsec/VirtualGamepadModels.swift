@@ -22,13 +22,15 @@ enum VirtualGamepadTheme: String, Codable, CaseIterable, Hashable {
 enum VirtualEmptyTouchMode: String, Codable, CaseIterable, Hashable {
 	case passThroughMouse
 	case rightStickAim
+	case directMouseLook
 	case block
 
 	var displayName: String {
 		switch self {
-		case .passThroughMouse: return "Mouse / Touch"
-		case .rightStickAim: return "Right Stick Aim"
-		case .block: return "Block Empty Touches"
+		case .passThroughMouse: return "Cursor / Touch"
+		case .rightStickAim: return "Stick Pro (120Hz)"
+		case .directMouseLook: return "Mouse 1:1 (FPS)"
+		case .block: return "Block Empty"
 		}
 	}
 }
@@ -330,19 +332,21 @@ enum VirtualButtonShape: String, Codable, CaseIterable, Hashable {
 struct VirtualGyroConfig: Codable, Equatable {
 	var enabled: Bool = false
 	var target: VirtualGyroTarget = .rightStick
-	var activation: VirtualGyroActivation = .whileLT
-	var sensitivityX: Double = 1.6
-	var sensitivityY: Double = 1.4
-	var deadzone: Double = 0.03
+	var activation: VirtualGyroActivation = .always
+	var sensitivityX: Double = 1.8
+	var sensitivityY: Double = 1.6
+	var deadzone: Double = 0.04
 	var invertX: Bool = false
 	var invertY: Bool = false
-	var maxSteerAngleDegrees: Double = 38.0
+	var maxSteerAngleDegrees: Double = 36.0
 }
 
 struct VirtualTouchAimConfig: Codable, Equatable {
-	var sensitivityX: Double = 1.45
-	var sensitivityY: Double = 1.25
-	var stickDeadzoneBoost: Double = 0.14   // compensates for in-game right-stick deadzone
+	var sensitivityX: Double = 2.4
+	var sensitivityY: Double = 2.0
+	var smoothing: Double = 0.35
+	var acceleration: Double = 0.30
+	var stickDeadzoneBoost: Double = 0.18
 	var invertY: Bool = false
 	var tapAction: VirtualControlAction? = nil
 }
@@ -356,6 +360,8 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	var x: Double
 	var y: Double
 	var scale: Double = 1.0
+	var widthScale: Double = 1.0
+	var heightScale: Double = 1.0
 	var opacity: Double = 0.80
 	var action: VirtualControlAction?
 	var shape: VirtualButtonShape = .circle
@@ -364,6 +370,8 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	// Button precision options
 	var behavior: VirtualButtonBehavior = .hold
 	var analogTriggerSlide: Bool = false
+	var turboEnabled: Bool = false
+	var turboHz: Double = 10.0
 
 	// Stick precision options
 	var floatingStick: Bool = true
@@ -380,9 +388,11 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 
 	// Trackpad / Touch Aim precision options
 	var trackpadMode: VirtualTrackpadMode = .rightStick
-	var trackpadSensitivityX: Double = 1.45
-	var trackpadSensitivityY: Double = 1.25
-	var trackpadDeadzoneBoost: Double = 0.14
+	var trackpadSensitivityX: Double = 2.4
+	var trackpadSensitivityY: Double = 2.0
+	var trackpadSmoothing: Double = 0.35
+	var trackpadAcceleration: Double = 0.30
+	var trackpadDeadzoneBoost: Double = 0.18
 	var trackpadInvertY: Bool = false
 	var trackpadTapAction: VirtualControlAction? = nil
 
@@ -416,9 +426,11 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	}
 
 	func frame(in bounds: CGRect) -> CGRect {
-		let s = CGFloat(max(0.50, min(2.2, scale)))
-		let w = baseSize.width * s
-		let h = baseSize.height * s
+		let s = CGFloat(max(0.45, min(2.4, scale)))
+		let ws = CGFloat(max(0.45, min(2.8, widthScale)))
+		let hs = CGFloat(max(0.45, min(2.8, heightScale)))
+		let w = baseSize.width * s * ws
+		let h = baseSize.height * s * hs
 		let cx = CGFloat(x) * bounds.width
 		let cy = CGFloat(y) * bounds.height
 		return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
@@ -543,8 +555,8 @@ enum VirtualGamepadPresets {
 			globalOpacity: 0.82,
 			hapticsEnabled: true,
 			emptyTouchMode: .rightStickAim,
-			emptyTouchAim: VirtualTouchAimConfig(sensitivityX: 1.4, sensitivityY: 1.2, stickDeadzoneBoost: 0.14),
-			gyro: VirtualGyroConfig(enabled: false, target: .rightStick, activation: .whileLT, sensitivityX: 1.6, sensitivityY: 1.4),
+			emptyTouchAim: VirtualTouchAimConfig(sensitivityX: 2.4, sensitivityY: 2.0, smoothing: 0.35, acceleration: 0.30, stickDeadzoneBoost: 0.18),
+			gyro: VirtualGyroConfig(enabled: false, target: .rightStick, activation: .always, sensitivityX: 1.8, sensitivityY: 1.6),
 			snapToGrid: true,
 			controls: [
 				VirtualControlItem(kind: .button, label: "LT", x: 0.12, y: 0.16, scale: 1.05, action: .gamepadTrigger(.lt), shape: .pill, accentHex: "#FF9F0A", behavior: .swipeLock, analogTriggerSlide: true),
@@ -588,8 +600,8 @@ enum VirtualGamepadPresets {
 			globalOpacity: 0.80,
 			hapticsEnabled: true,
 			emptyTouchMode: .rightStickAim,
-			emptyTouchAim: VirtualTouchAimConfig(sensitivityX: 1.55, sensitivityY: 1.30, stickDeadzoneBoost: 0.15),
-			gyro: VirtualGyroConfig(enabled: false, target: .rightStick, activation: .whileLT, sensitivityX: 1.7, sensitivityY: 1.5),
+			emptyTouchAim: VirtualTouchAimConfig(sensitivityX: 2.6, sensitivityY: 2.1, smoothing: 0.32, acceleration: 0.32, stickDeadzoneBoost: 0.18),
+			gyro: VirtualGyroConfig(enabled: false, target: .rightStick, activation: .always, sensitivityX: 1.9, sensitivityY: 1.6),
 			snapToGrid: true,
 			controls: [
 				VirtualControlItem(kind: .button, label: "LT", x: 0.12, y: 0.17, scale: 1.10, action: .gamepadTrigger(.lt), shape: .pill, accentHex: "#FF9F0A", behavior: .swipeLock, analogTriggerSlide: true),
@@ -601,7 +613,7 @@ enum VirtualGamepadPresets {
 				VirtualControlItem(kind: .dpad(.gamepad), label: "DPAD", x: 0.14, y: 0.42, scale: 0.80),
 
 				// Dedicated Touch-to-Right-Stick Aim Pad
-				VirtualControlItem(kind: .trackpad, label: "TOUCH AIM", x: 0.64, y: 0.62, scale: 1.15, opacity: 0.42, trackpadMode: .rightStick, trackpadSensitivityX: 1.55, trackpadSensitivityY: 1.30, trackpadDeadzoneBoost: 0.15, trackpadTapAction: .gamepadButton(.r3)),
+				VirtualControlItem(kind: .trackpad, label: "TOUCH AIM", x: 0.64, y: 0.62, scale: 1.15, opacity: 0.42, trackpadMode: .rightStick, trackpadSensitivityX: 2.6, trackpadSensitivityY: 2.1, trackpadSmoothing: 0.32, trackpadAcceleration: 0.32, trackpadDeadzoneBoost: 0.18, trackpadTapAction: .gamepadButton(.r3)),
 
 				VirtualControlItem(kind: .button, label: "Y", x: 0.85, y: 0.37, scale: 0.94, action: .gamepadButton(.y), shape: .circle, accentHex: "#FFD60A"),
 				VirtualControlItem(kind: .button, label: "X", x: 0.78, y: 0.49, scale: 0.94, action: .gamepadButton(.x), shape: .circle, accentHex: "#0A84FF"),
@@ -662,7 +674,7 @@ enum VirtualGamepadPresets {
 			globalOpacity: 0.78,
 			hapticsEnabled: true,
 			emptyTouchMode: .passThroughMouse,
-			gyro: VirtualGyroConfig(enabled: false, target: .mouse, activation: .whileAiming, sensitivityX: 1.5, sensitivityY: 1.3),
+			gyro: VirtualGyroConfig(enabled: false, target: .mouse, activation: .always, sensitivityX: 1.8, sensitivityY: 1.6),
 			snapToGrid: true,
 			controls: [
 				VirtualControlItem(kind: .thumbstick(.wasd), label: "WASD", x: 0.15, y: 0.70, scale: 1.05, floatingStick: true, autoSprintEnabled: true, autoSprintThreshold: 0.88),
@@ -738,8 +750,8 @@ enum VirtualGamepadPresets {
 final class VirtualGamepadStore: ObservableObject {
 	static let shared = VirtualGamepadStore()
 
-	private let profilesKey = "virtualGamepad.profiles.v2"
-	private let activeIdKey = "virtualGamepad.activeProfileId.v2"
+	private let profilesKey = "virtualGamepad.profiles.v3"
+	private let activeIdKey = "virtualGamepad.activeProfileId.v3"
 	private let enabledKey = "virtualGamepad.enabled.v1"
 	private let globalSettingsKey = "virtualGamepad.globalSettings.v2"
 
