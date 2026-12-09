@@ -101,8 +101,10 @@ enum WorkJogMode: String, Codable, CaseIterable, Hashable {
 
 enum WorkShortcutAction: Codable, Hashable {
 	case keyCombo(modifiers: [WorkModifier], keyCode: UInt32, keyLabel: String)
+	case keySequence(keyCodes: [UInt32], display: String)
 	case holdKey(keyCode: UInt32, keyLabel: String)
 	case holdMouse(VirtualMouseButton)
+	case holdModifiedMouse(modifiers: [WorkModifier], button: VirtualMouseButton)
 	case mouseClick(VirtualMouseButton)
 	case textPaste(String)
 	case switchHostLanguage
@@ -114,10 +116,15 @@ enum WorkShortcutAction: Codable, Hashable {
 		case .keyCombo(let mods, _, let label):
 			if mods.isEmpty { return label }
 			return mods.map { $0.shortLabel }.joined(separator: "+") + "+" + label
+		case .keySequence(_, let display):
+			return display
 		case .holdKey(_, let label):
 			return "HOLD \(label)"
 		case .holdMouse(let mb):
 			return "HOLD \(mb.defaultLabel)"
+		case .holdModifiedMouse(let mods, let mb):
+			let prefix = mods.map { $0.shortLabel }.joined(separator: "+")
+			return prefix.isEmpty ? "HOLD \(mb.defaultLabel)" : "\(prefix)+\(mb.defaultLabel)"
 		case .mouseClick(let mb):
 			return mb.defaultLabel
 		case .textPaste(let txt):
@@ -133,7 +140,7 @@ enum WorkShortcutAction: Codable, Hashable {
 
 	var isHoldCapable: Bool {
 		switch self {
-		case .holdKey, .holdMouse:
+		case .holdKey, .holdMouse, .holdModifiedMouse:
 			return true
 		default:
 			return false
@@ -260,6 +267,7 @@ enum WorkModePresets {
 	static func makeAllDefaults() -> [WorkAppPreset] {
 		return [
 			windowsBrowserPreset(),
+			revitPreset(),
 			videoAudioPreset(),
 			photoshopFigmaPreset(),
 			blender3DPreset()
@@ -381,6 +389,48 @@ enum WorkModePresets {
 				WorkShortcutTile(title: "Top", subtitle: "Num 7", sfSymbol: "7.square", accentHex: nil, action: .keyCombo(modifiers: [], keyCode: 95, keyLabel: "NUM7")),
 				WorkShortcutTile(title: "Camera", subtitle: "Num 0", sfSymbol: "video.fill", accentHex: "#7D7AFF", action: .keyCombo(modifiers: [], keyCode: 98, keyLabel: "NUM0")),
 				WorkShortcutTile(title: "Loop Cut", subtitle: "Ctrl+R", sfSymbol: "scissors", accentHex: nil, action: .keyCombo(modifiers: [.ctrl], keyCode: 21, keyLabel: "R")),
+				WorkShortcutTile(title: "Save", subtitle: "Ctrl+S", sfSymbol: "square.and.arrow.down", accentHex: "#34C759", action: .keyCombo(modifiers: [.ctrl], keyCode: 22, keyLabel: "S"))
+			]
+		)
+	}
+
+	// 5. Autodesk Revit (BIM / Architecture — Native 2-Key Sequences + Shift+MMB 3D Orbit!)
+	static func revitPreset() -> WorkAppPreset {
+		WorkAppPreset(
+			name: "Autodesk Revit",
+			sfSymbol: "building.2.fill",
+			accentHex: "#0A84FF",
+			defaultJogMode: .scrollVertical, // Wheel zooms smoothly in Revit 2D/3D views!
+			tiles: [
+				// Quick Dock Row (Navigation, Selection, Core Modifiers)
+				WorkShortcutTile(title: "Pan View", subtitle: "Hold MMB", sfSymbol: "hand.raised.fill", accentHex: "#5AC8FA", action: .holdMouse(.middle)),
+				WorkShortcutTile(title: "3D Orbit", subtitle: "⇧+MMB", sfSymbol: "rotate.3d", accentHex: "#FF9F0A", action: .holdModifiedMouse(modifiers: [.shift], button: .middle)),
+				WorkShortcutTile(title: "Esc", subtitle: "Cancel", sfSymbol: "xmark.circle.fill", accentHex: "#FF453A", action: .keyCombo(modifiers: [], keyCode: 41, keyLabel: "ESC")),
+				WorkShortcutTile(title: "Chain", subtitle: "Tab", sfSymbol: "arrow.right.to.line", accentHex: "#5AC8FA", action: .keyCombo(modifiers: [], keyCode: 43, keyLabel: "TAB")),
+				WorkShortcutTile(title: "Zoom Fit", subtitle: "ZE", sfSymbol: "viewfinder", accentHex: "#34C759", action: .keySequence(keyCodes: [29, 8], display: "ZE")),
+				WorkShortcutTile(title: "Thin Line", subtitle: "TL", sfSymbol: "line.3.horizontal", accentHex: "#FFD60A", action: .keySequence(keyCodes: [23, 15], display: "TL")),
+				WorkShortcutTile(title: "Undo", subtitle: "Ctrl+Z", sfSymbol: "arrow.uturn.backward", accentHex: "#FF9F0A", action: .keyCombo(modifiers: [.ctrl], keyCode: 29, keyLabel: "Z")),
+				WorkShortcutTile(title: "Move", subtitle: "MV", sfSymbol: "arrow.up.and.down.and.arrow.left.and.right", accentHex: "#0A84FF", action: .keySequence(keyCodes: [16, 25], display: "MV")),
+				WorkShortcutTile(title: "Align", subtitle: "AL", sfSymbol: "align.horizontal.left.fill", accentHex: "#0A84FF", action: .keySequence(keyCodes: [4, 15], display: "AL")),
+				WorkShortcutTile(title: "Trim", subtitle: "TR", sfSymbol: "scissors", accentHex: "#0A84FF", action: .keySequence(keyCodes: [23, 21], display: "TR")),
+				// Full Stream Deck Grid (Modify, Architecture, Visibility, Save)
+				WorkShortcutTile(title: "Copy", subtitle: "CO", sfSymbol: "doc.on.doc", accentHex: "#5AC8FA", action: .keySequence(keyCodes: [6, 18], display: "CO")),
+				WorkShortcutTile(title: "Rotate", subtitle: "RO", sfSymbol: "arrow.clockwise", accentHex: "#5AC8FA", action: .keySequence(keyCodes: [21, 18], display: "RO")),
+				WorkShortcutTile(title: "Offset", subtitle: "OF", sfSymbol: "square.on.square", accentHex: nil, action: .keySequence(keyCodes: [18, 9], display: "OF")),
+				WorkShortcutTile(title: "Mirror", subtitle: "MM", sfSymbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", accentHex: nil, action: .keySequence(keyCodes: [16, 16], display: "MM")),
+				WorkShortcutTile(title: "Split", subtitle: "SL", sfSymbol: "line.diagonal", accentHex: nil, action: .keySequence(keyCodes: [22, 15], display: "SL")),
+				WorkShortcutTile(title: "Similar", subtitle: "CS", sfSymbol: "plus.square.on.square", accentHex: "#34C759", action: .keySequence(keyCodes: [6, 22], display: "CS")),
+				WorkShortcutTile(title: "Match", subtitle: "MA", sfSymbol: "eyedropper", accentHex: "#FFD60A", action: .keySequence(keyCodes: [16, 4], display: "MA")),
+				WorkShortcutTile(title: "Dimension", subtitle: "DI", sfSymbol: "ruler", accentHex: "#5AC8FA", action: .keySequence(keyCodes: [7, 12], display: "DI")),
+				WorkShortcutTile(title: "Wall", subtitle: "WA", sfSymbol: "rectangle.split.3x1.fill", accentHex: "#34C759", action: .keySequence(keyCodes: [26, 4], display: "WA")),
+				WorkShortcutTile(title: "Door", subtitle: "DR", sfSymbol: "rectangle.portrait.and.arrow.right", accentHex: "#34C759", action: .keySequence(keyCodes: [7, 21], display: "DR")),
+				WorkShortcutTile(title: "Window", subtitle: "WN", sfSymbol: "square.grid.2x2", accentHex: "#34C759", action: .keySequence(keyCodes: [26, 17], display: "WN")),
+				WorkShortcutTile(title: "Hide", subtitle: "HH", sfSymbol: "eye.slash.fill", accentHex: "#7D7AFF", action: .keySequence(keyCodes: [11, 11], display: "HH")),
+				WorkShortcutTile(title: "Isolate", subtitle: "HI", sfSymbol: "scope", accentHex: "#7D7AFF", action: .keySequence(keyCodes: [11, 12], display: "HI")),
+				WorkShortcutTile(title: "Reset Vis", subtitle: "HR", sfSymbol: "eye.fill", accentHex: "#7D7AFF", action: .keySequence(keyCodes: [11, 21], display: "HR")),
+				WorkShortcutTile(title: "Vis/Graph", subtitle: "VG", sfSymbol: "slider.horizontal.3", accentHex: "#7D7AFF", action: .keySequence(keyCodes: [25, 10], display: "VG")),
+				WorkShortcutTile(title: "Delete", subtitle: "DE", sfSymbol: "trash.fill", accentHex: "#FF453A", action: .keySequence(keyCodes: [7, 8], display: "DE")),
+				WorkShortcutTile(title: "Redo", subtitle: "Ctrl+Y", sfSymbol: "arrow.uturn.forward", accentHex: nil, action: .keyCombo(modifiers: [.ctrl], keyCode: 28, keyLabel: "Y")),
 				WorkShortcutTile(title: "Save", subtitle: "Ctrl+S", sfSymbol: "square.and.arrow.down", accentHex: "#34C759", action: .keyCombo(modifiers: [.ctrl], keyCode: 22, keyLabel: "S"))
 			]
 		)
@@ -574,10 +624,16 @@ final class WorkModeStore: ObservableObject {
 		case .keyCombo(let mods, let keyCode, _):
 			sendKeyCombo(modifiers: mods, keyCode: keyCode)
 
+		case .keySequence(let codes, _):
+			sendKeySequence(codes)
+
 		case .holdKey(let keyCode, _):
 			sendKeyCombo(modifiers: [], keyCode: keyCode)
 
 		case .holdMouse(let mb), .mouseClick(let mb):
+			clickMouse(mb)
+
+		case .holdModifiedMouse(_, let mb):
 			clickMouse(mb)
 
 		case .textPaste(let text):
@@ -607,10 +663,44 @@ final class WorkModeStore: ObservableObject {
 		case .holdMouse(let mb):
 			activeHoldTileId = pressed ? tileId : (activeHoldTileId == tileId ? nil : activeHoldTileId)
 			setMouseHold(mb, pressed: pressed)
+		case .holdModifiedMouse(let mods, let mb):
+			activeHoldTileId = pressed ? tileId : (activeHoldTileId == tileId ? nil : activeHoldTileId)
+			if pressed {
+				for m in mods where (modifierStates[m] ?? .off) == .off {
+					sendKeyDown(m.keyCode)
+				}
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak self] in
+					guard let self = self, self.activeHoldTileId == tileId else { return }
+					self.setMouseHold(mb, pressed: true)
+				}
+			} else {
+				setMouseHold(mb, pressed: false)
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak self] in
+					guard let self = self else { return }
+					for m in mods.reversed() where self.modifierStates[m] != .locked {
+						self.sendKeyUp(m.keyCode)
+					}
+					self.consumeOneShotModifiers()
+				}
+			}
 		default:
 			if pressed {
 				triggerShortcutTap(action)
 			}
+		}
+	}
+
+	func sendKeySequence(_ keyCodes: [UInt32]) {
+		var offset: Double = 0.0
+		for code in keyCodes {
+			let start = offset
+			DispatchQueue.main.asyncAfter(deadline: .now() + start) {
+				CParsec.sendKeyboardMessage(keyCode: code, pressed: true)
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.028) {
+					CParsec.sendKeyboardMessage(keyCode: code, pressed: false)
+				}
+			}
+			offset += 0.055
 		}
 	}
 
@@ -791,9 +881,16 @@ final class WorkModeStore: ObservableObject {
 
 	private func load() {
 		if let data = UserDefaults.standard.data(forKey: presetsKey),
-		   let decoded = try? JSONDecoder().decode([WorkAppPreset].self, from: data),
+		   var decoded = try? JSONDecoder().decode([WorkAppPreset].self, from: data),
 		   !decoded.isEmpty {
-			presets = decoded
+			// Auto-merge newly shipped built-in presets (like Autodesk Revit) without wiping user custom presets!
+			if !decoded.contains(where: { $0.name == "Autodesk Revit" }) {
+				decoded.insert(WorkModePresets.revitPreset(), at: min(1, decoded.count))
+				presets = decoded
+				save()
+			} else {
+				presets = decoded
+			}
 		} else {
 			presets = WorkModePresets.makeAllDefaults()
 			save()
