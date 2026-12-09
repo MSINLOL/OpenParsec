@@ -35,6 +35,12 @@ struct ParsecStatusBar: View {
 		self.onSilentDisconnect = onSilentDisconnect
 	}
 
+	private var hudLeadingInset: CGFloat {
+		let left = (UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)?
+			.windows.first(where: { $0.isKeyWindow })?.safeAreaInsets.left ?? 0
+		return max(10, left + 4)
+	}
+
 	var body: some View {
 		// Overlay elements
 		if showMenu || SettingsHandler.alwaysShowStatus {
@@ -357,6 +363,12 @@ struct ParsecView: View {
     // 'onAppear' is a good place, or inside the init of ParsecSession if possible (but it doesn't have access to binding).
     // Let's use onAppear/post.
 
+	private var hudLeadingInset: CGFloat {
+		let left = (UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)?
+			.windows.first(where: { $0.isKeyWindow })?.safeAreaInsets.left ?? 0
+		return max(10, left + 4)
+	}
+
 	var body: some View {
 		ZStack {
 
@@ -442,7 +454,7 @@ struct ParsecView: View {
 
 			if !gamepadStore.isEditing {
 			HStack(alignment: .top, spacing: 0) {
-				VStack {
+				VStack(spacing: 6) {
 					if !hideOverlay {
 						HStack {
 							Button(action: {
@@ -456,13 +468,13 @@ struct ParsecView: View {
 								Image("IconTransparent")
 									.resizable()
 									.aspectRatio(contentMode: .fit)
-									.frame(width: 48, height: 48)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showMenu ? 0.75 : 1)))
-									.cornerRadius(8)
-									.opacity(showMenu ? 1 : 0.25)
+									.frame(width: 44, height: 44)
+									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showMenu ? 0.78 : 0.9)))
+									.cornerRadius(10)
+									.opacity(showMenu ? 1 : 0.35)
 							}
-							.padding()
-							.edgesIgnoringSafeArea(.all)
+							.padding(.top, 10)
+							.padding(.leading, hudLeadingInset)
 							Spacer()
 						}
 					}
@@ -472,14 +484,13 @@ struct ParsecView: View {
 								Image(systemName: "keyboard")
 									.resizable()
 									.aspectRatio(contentMode: .fit)
-									.frame(width: 32, height: 32)
+									.frame(width: 28, height: 28)
 									.foregroundColor(Color("Foreground"))
 									.padding(8)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showKeyboard ? 0.75 : 0.5)))
-									.cornerRadius(8)
+									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showKeyboard ? 0.78 : 0.55)))
+									.cornerRadius(10)
 							}
-							.padding(.leading)
-							.edgesIgnoringSafeArea(.all)
+							.padding(.leading, hudLeadingInset)
 							Spacer()
 						}
 					}
@@ -491,15 +502,13 @@ struct ParsecView: View {
 								Image(systemName: gamepadStore.isVisible ? "gamecontroller.fill" : "gamecontroller")
 									.resizable()
 									.aspectRatio(contentMode: .fit)
-									.frame(width: 30, height: 30)
+									.frame(width: 28, height: 28)
 									.foregroundColor(gamepadStore.isVisible ? Color.green : Color("Foreground"))
-									.padding(9)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(gamepadStore.isVisible ? 0.78 : 0.4)))
-									.cornerRadius(8)
+									.padding(8)
+									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(gamepadStore.isVisible ? 0.78 : 0.45)))
+									.cornerRadius(10)
 							}
-							.padding(.leading)
-							.padding(.top, 4)
-							.edgesIgnoringSafeArea(.all)
+							.padding(.leading, hudLeadingInset)
 							Spacer()
 						}
 					}
@@ -515,7 +524,7 @@ struct ParsecView: View {
 				.fixedSize(horizontal: showMenu && verticalSizeClass == .compact, vertical: false)
 				if showMenu && verticalSizeClass == .compact {
 					menuPanel
-						.padding(.top)
+						.padding(.top, 8)
 					Spacer()
 				}
 			}
@@ -551,6 +560,22 @@ struct ParsecView: View {
 				CParsec.setMuted(muted)
 				if muted { CParsec.pause(video: false, audio: true) }
 			}
+		}
+		.onChange(of: gamepadStore.isVisible) { visible in
+			if visible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn {
+				hideOverlay = true
+				hideKeyboardButton = true
+				showMenu = false
+				parsecViewController.updateMenuEdgeSwipe(menuHidden: true)
+				showToast("HUD hidden • Shake phone or swipe top edge for menu", duration: 3.2)
+			} else if !visible {
+				hideOverlay = SettingsHandler.noOverlay
+				hideKeyboardButton = !SettingsHandler.showKeyboardButton
+				parsecViewController.updateMenuEdgeSwipe(menuHidden: hideOverlay)
+			}
+		}
+		.onChange(of: gamepadStore.globalSettings) { _ in
+			parsecViewController.updateMenuEdgeSwipe(menuHidden: hideOverlay)
 		}
 		.onAppear(perform: post)
 		.onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ParsecBackgroundDisconnect"))) { _ in
@@ -678,6 +703,29 @@ struct ParsecView: View {
 						gamepadStore.isEditing = true
 					}) {
 						Text("Edit Gamepad Layout")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						var p = gamepadStore.activeProfile
+						p.gyro.enabled.toggle()
+						gamepadStore.activeProfile = p
+					}) {
+						Text("Gyroscope: \(gamepadStore.activeProfile.gyro.enabled ? "ON" : "OFF")")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						var p = gamepadStore.activeProfile
+						let modes = VirtualEmptyTouchMode.allCases
+						if let idx = modes.firstIndex(of: p.emptyTouchMode) {
+							p.emptyTouchMode = modes[(idx + 1) % modes.count]
+						}
+						gamepadStore.activeProfile = p
+					}) {
+						Text("Screen Touch: \(gamepadStore.activeProfile.emptyTouchMode.displayName)")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -818,19 +866,48 @@ struct ParsecView: View {
 
 		ParsecView.getHostUserData()
 
-		hideOverlay = SettingsHandler.noOverlay
-		hideKeyboardButton = !SettingsHandler.showKeyboardButton
+		hideOverlay = SettingsHandler.noOverlay || (gamepadStore.isVisible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn)
+		hideKeyboardButton = !SettingsHandler.showKeyboardButton || (gamepadStore.isVisible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn)
 		parsecViewController.updateMenuEdgeSwipe(menuHidden: hideOverlay)
-		offerHint()
+		if gamepadStore.isVisible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn {
+			showToast("Gamepad active • Shake phone or swipe top edge for menu", duration: 3.5)
+		} else {
+			offerHint()
+		}
 
 		let overlayHidden = $hideOverlay
 		let keyboardButtonHidden = $hideKeyboardButton
 		let menuShown = $showMenu
+		let hintBinding = $hint
+		let vc = parsecViewController
 		parsecViewController.onMenuEdgeSwipe = {
 			overlayHidden.wrappedValue = false
 			keyboardButtonHidden.wrappedValue = !SettingsHandler.showKeyboardButton
 			menuShown.wrappedValue = true
 			ParsecView.getHostUserData()
+		}
+		parsecViewController.onTopEdgeSwipe = {
+			overlayHidden.wrappedValue = false
+			keyboardButtonHidden.wrappedValue = !SettingsHandler.showKeyboardButton
+			vc.updateMenuEdgeSwipe(menuHidden: false)
+		}
+		VirtualGamepadMotionManager.shared.onShakeDetected = {
+			UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+			if overlayHidden.wrappedValue {
+				overlayHidden.wrappedValue = false
+				keyboardButtonHidden.wrappedValue = !SettingsHandler.showKeyboardButton
+				vc.updateMenuEdgeSwipe(menuHidden: false)
+				withAnimation { hintBinding.wrappedValue = "Controls shown • Shake again to hide" }
+			} else {
+				overlayHidden.wrappedValue = true
+				keyboardButtonHidden.wrappedValue = true
+				menuShown.wrappedValue = false
+				vc.updateMenuEdgeSwipe(menuHidden: true)
+				withAnimation { hintBinding.wrappedValue = "Controls hidden • Shake or swipe top edge to show" }
+			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+				withAnimation { hintBinding.wrappedValue = nil }
+			}
 		}
 
         let keyboardShown = $showKeyboard
@@ -926,6 +1003,15 @@ struct ParsecView: View {
 		offerHint(always: true)
 	}
 
+	func showToast(_ message: String, duration: Double = 3.0) {
+		withAnimation { hint = message }
+		DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+			if hint == message {
+				withAnimation { hint = nil }
+			}
+		}
+	}
+
 	func offerHint(always: Bool = false) {
 		let menu = hideOverlay && (always || !menuSwipeHintShown)
 		let keyboard = hideKeyboardButton && (always || !keyboardHintShown)
@@ -990,6 +1076,8 @@ struct ParsecView: View {
 
 		CParsec.sendReleaseMessage()
 		parsecViewController.virtualGamepadOverlay?.releaseAllInputs()
+		VirtualGamepadMotionManager.shared.onShakeDetected = nil
+		VirtualGamepadMotionManager.shared.stopSession()
 		gamepadStore.isEditing = false
 		CParsec.disconnect()
 		DataManager.model.output = "none"

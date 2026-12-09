@@ -94,8 +94,10 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 	private var keyboardCoversPicture: Bool { keyboardHeight > 0 && !pinnedToKeyboard }
 	var onKeyboardVisibilityChanged: ((Bool) -> Void)?
 	var onMenuEdgeSwipe: (() -> Void)?
+	var onTopEdgeSwipe: (() -> Void)?
 	var menuEdgeSwipe: UIScreenEdgePanGestureRecognizer?
 	var menuEdgeSwipeRight: UIScreenEdgePanGestureRecognizer?
+	var topEdgeSwipe: UIScreenEdgePanGestureRecognizer?
 	var scrollView: UIScrollView!
 	var contentView: UIView!
 	var lastLaidOutWidth: CGFloat = 0
@@ -334,6 +336,13 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 
 		menuEdgeSwipe = addMenuEdgeSwipe(.left)
 		menuEdgeSwipeRight = addMenuEdgeSwipe(.right)
+		let topSwipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handleTopEdgeSwipe(_:)))
+		topSwipe.edges = .top
+		topSwipe.maximumNumberOfTouches = 1
+		topSwipe.allowedTouchTypes = [0]
+		topSwipe.isEnabled = VirtualGamepadStore.shared.globalSettings.topEdgeSwipeForHUD
+		view.addGestureRecognizer(topSwipe)
+		topEdgeSwipe = topSwipe
 
 		NotificationCenter.default.addObserver(
 			self,
@@ -419,10 +428,12 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		if SettingsHandler.clipboardSync {
 			ClipboardSync.shared.start()
 		}
+		VirtualGamepadMotionManager.shared.startSession()
 	}
 
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
+		VirtualGamepadMotionManager.shared.stopSession()
 		UIApplication.shared.isIdleTimerDisabled = false
 		flushAllTouches()
 		ClipboardSync.shared.stop()
@@ -706,7 +717,7 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	}
 
 	func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-		if gestureRecognizer !== menuEdgeSwipe && gestureRecognizer !== menuEdgeSwipeRight,
+		if gestureRecognizer !== menuEdgeSwipe && gestureRecognizer !== menuEdgeSwipeRight && gestureRecognizer !== topEdgeSwipe,
 		   let gp = virtualGamepadOverlay, gp.shouldCaptureTouch(touch) {
 			return false
 		}
@@ -729,6 +740,14 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	func updateMenuEdgeSwipe(menuHidden: Bool) {
 		menuEdgeSwipe?.isEnabled = menuHidden || SettingsHandler.menuSwipeEdge == .left
 		menuEdgeSwipeRight?.isEnabled = SettingsHandler.menuSwipeEdge == .right
+		topEdgeSwipe?.isEnabled = VirtualGamepadStore.shared.globalSettings.topEdgeSwipeForHUD
+	}
+
+	@objc private func handleTopEdgeSwipe(_ gestureRecognizer: UIScreenEdgePanGestureRecognizer) {
+		if gestureRecognizer.state == .began {
+			flushAllTouches()
+			onTopEdgeSwipe?()
+		}
 	}
 
 	// switching it off mid swipe would hand the held touch to the stream
