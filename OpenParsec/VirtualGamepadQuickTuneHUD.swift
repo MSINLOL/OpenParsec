@@ -165,14 +165,24 @@ struct QuickTunePanel: View {
 	var body: some View {
 		VStack {
 			VStack(spacing: 8) {
-				// Header row
-				HStack(spacing: 8) {
-					Image(systemName: "slider.horizontal.3")
-						.foregroundColor(accentCyan)
-						.font(.system(size: 13, weight: .bold))
-					Text(L("gp.quickTuneTitle"))
-						.font(.system(size: 13, weight: .bold))
-						.foregroundColor(.white)
+				// Header row: Single 1-Stop Gamepad Hub (ON/OFF + Profile + Edit + All Options + Close)
+				HStack(spacing: 7) {
+					Button(action: {
+						store.isVisible.toggle()
+						UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+					}) {
+						HStack(spacing: 4) {
+							Image(systemName: store.isVisible ? "gamecontroller.fill" : "gamecontroller")
+								.font(.system(size: 12, weight: .bold))
+							Text(store.isVisible ? "ON" : "OFF")
+								.font(.system(size: 11, weight: .bold))
+						}
+						.foregroundColor(store.isVisible ? .black : .white)
+						.padding(.horizontal, 9)
+						.padding(.vertical, 5)
+						.background(store.isVisible ? Color.green : Color.red.opacity(0.65))
+						.cornerRadius(7)
+					}
 
 					Menu {
 						ForEach(store.profiles) { profile in
@@ -185,21 +195,21 @@ struct QuickTunePanel: View {
 							}
 						}
 					} label: {
-						HStack(spacing: 3) {
+						HStack(spacing: 4) {
 							Text(store.activeProfile.name)
-								.font(.system(size: 11, weight: .semibold))
+								.font(.system(size: 12, weight: .semibold))
 								.lineLimit(1)
 							Image(systemName: "chevron.down")
-								.font(.system(size: 9))
+								.font(.system(size: 9, weight: .bold))
 						}
-						.foregroundColor(.white.opacity(0.9))
-						.padding(.horizontal, 8)
-						.padding(.vertical, 4)
-						.background(Color.white.opacity(0.14))
-						.cornerRadius(6)
+						.foregroundColor(.white.opacity(0.94))
+						.padding(.horizontal, 9)
+						.padding(.vertical, 5)
+						.background(Color.white.opacity(0.15))
+						.cornerRadius(7)
 					}
 
-					Spacer()
+					Spacer(minLength: 4)
 
 					Button(action: {
 						isPresented = false
@@ -208,10 +218,10 @@ struct QuickTunePanel: View {
 						Text(L("gp.editLayoutBtn"))
 							.font(.system(size: 11, weight: .semibold))
 							.foregroundColor(.white)
-							.padding(.horizontal, 8)
-							.padding(.vertical, 4)
-							.background(accentCyan.opacity(0.32))
-							.cornerRadius(6)
+							.padding(.horizontal, 9)
+							.padding(.vertical, 5)
+							.background(accentCyan.opacity(0.35))
+							.cornerRadius(7)
 					}
 
 					Button(action: {
@@ -220,15 +230,15 @@ struct QuickTunePanel: View {
 						Text(L("gp.optionsBtn"))
 							.font(.system(size: 11, weight: .semibold))
 							.foregroundColor(.white)
-							.padding(.horizontal, 8)
-							.padding(.vertical, 4)
-							.background(Color.white.opacity(0.14))
-							.cornerRadius(6)
+							.padding(.horizontal, 9)
+							.padding(.vertical, 5)
+							.background(Color.white.opacity(0.15))
+							.cornerRadius(7)
 					}
 
 					Button(action: { isPresented = false }) {
 						Image(systemName: "xmark.circle.fill")
-							.font(.system(size: 17))
+							.font(.system(size: 18))
 							.foregroundColor(.white.opacity(0.75))
 					}
 				}
@@ -385,8 +395,8 @@ struct QuickTunePanel: View {
 			}
 			.padding(.horizontal, 12)
 			.padding(.vertical, 9)
-			.frame(maxWidth: 560)
-			.background(Color.black.opacity(0.84))
+			.frame(maxWidth: 600)
+			.background(Color.black.opacity(0.86))
 			.overlay(
 				RoundedRectangle(cornerRadius: 14)
 					.stroke(accentCyan.opacity(0.45), lineWidth: 1)

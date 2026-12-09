@@ -621,7 +621,7 @@ struct ParsecView: View {
 				hideKeyboardButton = true
 				showMenu = false
 				parsecViewController.updateMenuEdgeSwipe(menuHidden: true)
-				showToast("HUD hidden • Shake phone or swipe top edge for menu", duration: 3.2)
+				showToast(L("toast.hudHidden"), duration: 3.2)
 			} else if !visible {
 				hideOverlay = SettingsHandler.noOverlay
 				hideKeyboardButton = !SettingsHandler.showKeyboardButton
@@ -746,54 +746,10 @@ struct ParsecView: View {
 							.multilineTextAlignment(.center)
 					}
 					Button(action: {
-						gamepadStore.isVisible.toggle()
-					}) {
-						Text("\(L("menu.virtualGamepad")): \(gamepadStore.isVisible ? "ON" : "OFF")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						gamepadStore.isVisible = true
 						showMenu = false
 						showQuickTune = true
 					}) {
-						Text(L("menu.quickTune"))
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						gamepadStore.isVisible = true
-						showMenu = false
-						showQuickTune = false
-						if showKeyboard { toggleKeyboard() }
-						gamepadStore.isEditing = true
-					}) {
-						Text(L("menu.editLayout"))
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						var p = gamepadStore.activeProfile
-						p.gyro.enabled.toggle()
-						gamepadStore.activeProfile = p
-					}) {
-						Text("\(L("menu.gyroscope")): \(gamepadStore.activeProfile.gyro.enabled ? "ON" : "OFF")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						var p = gamepadStore.activeProfile
-						let modes = VirtualEmptyTouchMode.allCases
-						if let idx = modes.firstIndex(of: p.emptyTouchMode) {
-							p.emptyTouchMode = modes[(idx + 1) % modes.count]
-						}
-						gamepadStore.activeProfile = p
-					}) {
-						Text("\(L("menu.screenTouch")): \(gamepadStore.activeProfile.emptyTouchMode.displayName)")
+						Text("🎮 \(L("menu.gamepadHub"))")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -804,25 +760,6 @@ struct ParsecView: View {
 						showDictationBar = true
 					}) {
 						Text("🎤 \(L("menu.dictate"))")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Menu {
-						ForEach(gamepadStore.profiles) { profile in
-							Button(action: {
-								gamepadStore.selectProfile(profile.id)
-								gamepadStore.isVisible = true
-							}) {
-								if profile.id == gamepadStore.activeProfileId {
-									Label(profile.name, systemImage: "checkmark")
-								} else {
-									Text(profile.name)
-								}
-							}
-						}
-					} label: {
-						Text("\(L("menu.profile")): \(gamepadStore.activeProfile.name)")
 							.padding(8)
 							.frame(maxWidth: .infinity)
 							.multilineTextAlignment(.center)
@@ -948,7 +885,7 @@ struct ParsecView: View {
 		hideKeyboardButton = !SettingsHandler.showKeyboardButton || (gamepadStore.isVisible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn)
 		parsecViewController.updateMenuEdgeSwipe(menuHidden: hideOverlay)
 		if gamepadStore.isVisible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn {
-			showToast("Gamepad active • Shake phone or swipe top edge for menu", duration: 3.5)
+			showToast(L("toast.gpActive"), duration: 3.5)
 		} else {
 			offerHint()
 		}
@@ -975,13 +912,13 @@ struct ParsecView: View {
 				overlayHidden.wrappedValue = false
 				keyboardButtonHidden.wrappedValue = !SettingsHandler.showKeyboardButton
 				vc.updateMenuEdgeSwipe(menuHidden: false)
-				withAnimation { hintBinding.wrappedValue = "Controls shown • Shake again to hide" }
+				withAnimation { hintBinding.wrappedValue = L("toast.hudShown") }
 			} else {
 				overlayHidden.wrappedValue = true
 				keyboardButtonHidden.wrappedValue = true
 				menuShown.wrappedValue = false
 				vc.updateMenuEdgeSwipe(menuHidden: true)
-				withAnimation { hintBinding.wrappedValue = "Controls hidden • Shake or swipe top edge to show" }
+				withAnimation { hintBinding.wrappedValue = L("toast.hudHidden") }
 			}
 			DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
 				withAnimation { hintBinding.wrappedValue = nil }

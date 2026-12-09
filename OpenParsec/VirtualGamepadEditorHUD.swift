@@ -12,6 +12,10 @@ struct VirtualGamepadEditorHUD: View {
 		Color(red: 0.20, green: 0.78, blue: 1.0)
 	}
 
+	private var accentAmber: Color {
+		Color(red: 1.0, green: 0.62, blue: 0.04)
+	}
+
 	var body: some View {
 		ZStack {
 			// Top floating toolbar
@@ -179,14 +183,28 @@ struct VirtualGamepadEditorHUD: View {
 	}
 
 	private func selectedInspector(for item: VirtualControlItem) -> some View {
-		VStack(spacing: 7) {
-			HStack(spacing: 8) {
-				Text(itemTitle(item))
-					.font(.system(size: 13, weight: .bold))
-					.foregroundColor(accentCyan)
-					.lineLimit(1)
+		let locked = item.isPositionLocked
+		return VStack(spacing: 7) {
+			// Row 1: Control Name + Coordinates + Action Buttons
+			HStack(spacing: 6) {
+				HStack(spacing: 5) {
+					if locked {
+						Image(systemName: "lock.fill")
+							.font(.system(size: 11, weight: .bold))
+							.foregroundColor(accentAmber)
+					}
+					Text(itemTitle(item))
+						.font(.system(size: 13, weight: .bold))
+						.foregroundColor(locked ? accentAmber : accentCyan)
+						.lineLimit(1)
 
-				Spacer()
+					Text("X:\(Int(round(item.x * 100)))% Y:\(Int(round(item.y * 100)))%\(abs(item.rotationDegrees) >= 1 ? " • \(Int(round(item.rotationDegrees)))°" : "")")
+						.font(.system(size: 10, weight: .semibold, design: .monospaced))
+						.foregroundColor(.white.opacity(0.68))
+						.lineLimit(1)
+				}
+
+				Spacer(minLength: 4)
 
 				Button(action: { showTuneSheet = true }) {
 					HStack(spacing: 4) {
@@ -203,16 +221,31 @@ struct VirtualGamepadEditorHUD: View {
 				}
 
 				Button(action: {
+					store.togglePositionLock(id: item.id)
+					UIImpactFeedbackGenerator(style: .light).impactOccurred()
+				}) {
+					Image(systemName: locked ? "lock.fill" : "lock.open")
+						.font(.system(size: 12, weight: .semibold))
+						.foregroundColor(locked ? .black : .white)
+						.padding(.horizontal, 8)
+						.padding(.vertical, 5)
+						.background(locked ? accentAmber : Color.white.opacity(0.16))
+						.cornerRadius(6)
+				}
+
+				Button(action: {
+					guard !locked else { return }
 					store.mirrorControlX(id: item.id)
 				}) {
 					Image(systemName: "arrow.left.and.right.righttriangle.left.righttriangle.right")
 						.font(.system(size: 11))
-						.foregroundColor(.white)
+						.foregroundColor(locked ? .white.opacity(0.32) : .white)
 						.padding(.horizontal, 7)
 						.padding(.vertical, 5)
 						.background(Color.white.opacity(0.16))
 						.cornerRadius(6)
 				}
+				.disabled(locked)
 
 				Button(action: {
 					if store.copiedStyle != nil {
@@ -243,27 +276,38 @@ struct VirtualGamepadEditorHUD: View {
 				}
 
 				Button(action: {
+					guard !locked else { return }
 					store.deleteControl(id: item.id)
 				}) {
 					Image(systemName: "trash.fill")
 						.font(.system(size: 12))
-						.foregroundColor(.white)
+						.foregroundColor(locked ? .white.opacity(0.35) : .white)
 						.padding(.horizontal, 8)
 						.padding(.vertical, 5)
-						.background(Color.red.opacity(0.85))
+						.background(locked ? Color.red.opacity(0.28) : Color.red.opacity(0.85))
 						.cornerRadius(6)
 				}
+				.disabled(locked)
 			}
 
-			HStack(spacing: 14) {
-				HStack(spacing: 6) {
-					Text("Size")
+			// Row 2: Micro-Nudge D-Pad (1%) + Size + Alpha
+			HStack(spacing: 10) {
+				HStack(spacing: 3) {
+					nudgeButton("chevron.left", locked: locked) { store.nudgeControl(id: item.id, dx: -0.01, dy: 0) }
+					nudgeButton("chevron.up", locked: locked) { store.nudgeControl(id: item.id, dx: 0, dy: -0.01) }
+					nudgeButton("chevron.down", locked: locked) { store.nudgeControl(id: item.id, dx: 0, dy: 0.01) }
+					nudgeButton("chevron.right", locked: locked) { store.nudgeControl(id: item.id, dx: 0.01, dy: 0) }
+				}
+
+				HStack(spacing: 5) {
+					Text(L("gp.size"))
 						.font(.system(size: 11, weight: .medium))
-						.foregroundColor(.white.opacity(0.78))
+						.foregroundColor(locked ? .white.opacity(0.40) : .white.opacity(0.78))
 					Slider(
 						value: Binding(
 							get: { item.scale },
 							set: { val in
+								guard !locked else { return }
 								var updated = item
 								updated.scale = val
 								store.updateControl(updated)
@@ -271,15 +315,16 @@ struct VirtualGamepadEditorHUD: View {
 						),
 						in: 0.50...2.2
 					)
-					.accentColor(accentCyan)
+					.accentColor(locked ? .gray : accentCyan)
+					.disabled(locked)
 					Text("\(Int(round(item.scale * 100)))%")
 						.font(.system(size: 11, weight: .semibold))
-						.foregroundColor(.white)
+						.foregroundColor(locked ? .white.opacity(0.45) : .white)
 						.frame(width: 36, alignment: .trailing)
 				}
 
-				HStack(spacing: 6) {
-					Text("Alpha")
+				HStack(spacing: 5) {
+					Text(L("gp.alpha"))
 						.font(.system(size: 11, weight: .medium))
 						.foregroundColor(.white.opacity(0.78))
 					Slider(
@@ -303,13 +348,29 @@ struct VirtualGamepadEditorHUD: View {
 		}
 		.padding(.horizontal, 12)
 		.padding(.vertical, 8)
-		.frame(maxWidth: 600)
-		.background(Color.black.opacity(0.86))
+		.frame(maxWidth: 660)
+		.background(Color.black.opacity(0.88))
 		.overlay(
 			RoundedRectangle(cornerRadius: 12)
-				.stroke(accentCyan.opacity(0.50), lineWidth: 1)
+				.stroke(locked ? accentAmber.opacity(0.72) : accentCyan.opacity(0.50), lineWidth: 1.2)
 		)
 		.cornerRadius(12)
+	}
+
+	private func nudgeButton(_ symbol: String, locked: Bool, action: @escaping () -> Void) -> some View {
+		Button(action: {
+			guard !locked else { return }
+			action()
+			UIImpactFeedbackGenerator(style: .light).impactOccurred()
+		}) {
+			Image(systemName: symbol)
+				.font(.system(size: 11, weight: .bold))
+				.foregroundColor(locked ? .white.opacity(0.28) : .white)
+				.frame(width: 26, height: 26)
+				.background(Color.white.opacity(locked ? 0.06 : 0.16))
+				.cornerRadius(6)
+		}
+		.disabled(locked)
 	}
 
 	private func itemTitle(_ item: VirtualControlItem) -> String {
@@ -318,23 +379,571 @@ struct VirtualGamepadEditorHUD: View {
 		case .thumbstick(let mode): return mode.displayName
 		case .dpad(let mode): return mode.displayName
 		case .trackpad: return item.trackpadMode.displayName
-		case .radialMenu: return "Radial Wheel (\(item.radialSlices.count))"
+		case .radialMenu:
+			return item.radialAlwaysOpen ? "Ring Pad (\(item.radialSlices.count))" : "Radial Wheel (\(item.radialSlices.count))"
 		}
 	}
 }
 
-// MARK: - Precision Per-Control Inspector Sheet
+// MARK: - Live Visual Control Preview (Exact CoreGraphics Shape, Rotation, Colors & Icon)
+
+private struct LiveControlPreviewView: UIViewRepresentable {
+	let item: VirtualControlItem
+	let theme: VirtualGamepadTheme
+
+	func makeUIView(context: Context) -> LiveControlPreviewCanvas {
+		let v = LiveControlPreviewCanvas()
+		v.backgroundColor = .clear
+		v.isOpaque = false
+		return v
+	}
+
+	func updateUIView(_ uiView: LiveControlPreviewCanvas, context: Context) {
+		uiView.item = item
+		uiView.theme = theme
+		uiView.setNeedsDisplay()
+	}
+}
+
+private final class LiveControlPreviewCanvas: UIView {
+	var item: VirtualControlItem?
+	var theme: VirtualGamepadTheme = .glassPro
+
+	override func draw(_ rect: CGRect) {
+		guard let ctx = UIGraphicsGetCurrentContext(), let item = item else { return }
+
+		// Subtle dark grid canvas
+		let bgPath = UIBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 12)
+		ctx.saveGState()
+		ctx.addPath(bgPath.cgPath)
+		ctx.clip()
+
+		ctx.setFillColor(UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0).cgColor)
+		ctx.fill(rect)
+
+		ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.06).cgColor)
+		ctx.setLineWidth(1)
+		let step: CGFloat = 14
+		var x = step
+		while x < rect.width {
+			ctx.move(to: CGPoint(x: x, y: 0)); ctx.addLine(to: CGPoint(x: x, y: rect.height)); x += step
+		}
+		var y = step
+		while y < rect.height {
+			ctx.move(to: CGPoint(x: 0, y: y)); ctx.addLine(to: CGPoint(x: rect.width, y: y)); y += step
+		}
+		ctx.strokePath()
+
+		// Render control centered & scaled to fit nicely inside preview
+		let baseW = item.baseSize.width * CGFloat(max(0.45, min(2.4, item.widthScale)))
+		let baseH = item.baseSize.height * CGFloat(max(0.45, min(2.4, item.heightScale)))
+		let maxW = rect.width * 0.70
+		let maxH = rect.height * 0.72
+		let fitScale = min(1.05, min(maxW / max(1, baseW), maxH / max(1, baseH)))
+		let w = max(24, baseW * fitScale)
+		let h = max(24, baseH * fitScale)
+		let drawRect = CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
+
+		ctx.saveGState()
+		ctx.setAlpha(CGFloat(max(0.25, min(1.0, item.opacity))))
+
+		if abs(item.rotationDegrees) > 0.1 {
+			let c = CGPoint(x: drawRect.midX, y: drawRect.midY)
+			ctx.translateBy(x: c.x, y: c.y)
+			ctx.rotate(by: CGFloat(item.rotationDegrees * Double.pi / 180.0))
+			ctx.translateBy(x: -c.x, y: -c.y)
+		}
+
+		let accent = UIColor.fromHex(item.accentHex) ?? UIColor.white
+		let customFill = UIColor.fromHex(item.fillHex)
+		let customBorder = UIColor.fromHex(item.borderHex)
+		let customText = UIColor.fromHex(item.textHex)
+
+		switch item.kind {
+		case .button:
+			let path = VirtualButtonGeometry.bezierPath(shape: item.shape, in: drawRect, cornerRadiusOverride: item.cornerRadiusOverride)
+			if item.shape == .ring {
+				ctx.setFillColor(UIColor.black.withAlphaComponent(0.24).cgColor)
+				ctx.addPath(path.cgPath); ctx.fillPath()
+				ctx.setStrokeColor((customBorder ?? accent).withAlphaComponent(0.92).cgColor)
+				ctx.setLineWidth(CGFloat(max(3.0, item.borderWidth * 2.0)))
+				ctx.addPath(path.cgPath); ctx.strokePath()
+			} else {
+				ctx.saveGState()
+				ctx.addPath(path.cgPath); ctx.clip()
+				let fillCol: UIColor
+				if let cf = customFill { fillCol = cf.withAlphaComponent(0.78) }
+				else if theme == .outline { fillCol = UIColor.black.withAlphaComponent(0.18) }
+				else { fillCol = UIColor(red: 0.08, green: 0.09, blue: 0.13, alpha: 0.80) }
+				ctx.setFillColor(fillCol.cgColor); ctx.fill(drawRect)
+				if customFill == nil && item.accentHex != nil && theme == .glassPro {
+					ctx.setFillColor(accent.withAlphaComponent(0.16).cgColor); ctx.fill(drawRect)
+				}
+				if theme == .glassPro {
+					ctx.setFillColor(UIColor.white.withAlphaComponent(0.10).cgColor)
+					ctx.fill(CGRect(x: drawRect.minX, y: drawRect.minY, width: drawRect.width, height: drawRect.height * 0.42))
+				}
+				ctx.restoreGState()
+
+				let bColor = customBorder ?? (item.accentHex != nil ? accent : UIColor.white).withAlphaComponent(0.82)
+				ctx.setStrokeColor(bColor.cgColor)
+				ctx.setLineWidth(CGFloat(max(0.5, min(4.5, item.borderWidth))))
+				ctx.addPath(path.cgPath); ctx.strokePath()
+			}
+
+			// Behavior indicator pill
+			if item.behavior != .hold {
+				let pill = UIBezierPath(roundedRect: CGRect(x: drawRect.midX - 5, y: drawRect.maxY - 7, width: 10, height: 3.5), cornerRadius: 1.75)
+				ctx.setFillColor(UIColor(red: 0.20, green: 0.84, blue: 0.42, alpha: 0.9).cgColor)
+				ctx.addPath(pill.cgPath); ctx.fillPath()
+			}
+
+			// Label / Icon
+			let minDim = min(drawRect.width, drawRect.height)
+			let fontScale = CGFloat(max(0.6, min(1.8, item.fontSizeScale)))
+			let textCol = customText ?? (theme == .glassPro ? .white : accent)
+			if let sym = item.sfSymbol, !sym.isEmpty, let raw = UIImage(systemName: sym) {
+				let iconSz = max(11, min(26, minDim * (item.label.isEmpty ? 0.48 : 0.34) * fontScale))
+				let img = raw.withConfiguration(UIImage.SymbolConfiguration(pointSize: iconSz, weight: .bold))
+					.withTintColor(textCol, renderingMode: .alwaysOriginal)
+				if item.label.isEmpty {
+					img.draw(at: CGPoint(x: drawRect.midX - img.size.width / 2, y: drawRect.midY - img.size.height / 2))
+				} else {
+					img.draw(at: CGPoint(x: drawRect.midX - img.size.width / 2, y: drawRect.midY - img.size.height * 0.85))
+					drawText(item.label, in: CGRect(x: drawRect.minX, y: drawRect.midY + 1, width: drawRect.width, height: drawRect.height * 0.45), size: max(8, min(13, minDim * 0.24 * fontScale)), color: textCol)
+				}
+			} else {
+				let baseF = item.label.count > 4 ? minDim * 0.26 : minDim * 0.36
+				drawText(item.label, in: drawRect, size: max(9, min(20, baseF * fontScale)), color: textCol)
+			}
+
+		case .radialMenu:
+			let center = CGPoint(x: drawRect.midX, y: drawRect.midY)
+			let outerR = min(drawRect.width, drawRect.height) * 0.5
+			if item.radialAlwaysOpen {
+				let count = max(2, item.radialSlices.count)
+				let innerR = outerR * 0.36
+				let stepAngle = (2 * CGFloat.pi) / CGFloat(count)
+				for i in 0..<count {
+					let a0 = -CGFloat.pi / 2 - stepAngle / 2 + CGFloat(i) * stepAngle
+					let a1 = a0 + stepAngle
+					let p = UIBezierPath()
+					p.addArc(withCenter: center, radius: outerR, startAngle: a0 + 0.03, endAngle: a1 - 0.03, clockwise: true)
+					p.addArc(withCenter: center, radius: innerR, startAngle: a1 - 0.03, endAngle: a0 + 0.03, clockwise: false)
+					p.close()
+					ctx.setFillColor(UIColor(red: 0.12, green: 0.15, blue: 0.22, alpha: 0.88).cgColor)
+					ctx.addPath(p.cgPath); ctx.fillPath()
+					ctx.setStrokeColor(accent.withAlphaComponent(0.65).cgColor)
+					ctx.setLineWidth(1.2)
+					ctx.addPath(p.cgPath); ctx.strokePath()
+				}
+				let hubRect = CGRect(x: center.x - innerR * 0.85, y: center.y - innerR * 0.85, width: innerR * 1.7, height: innerR * 1.7)
+				ctx.setFillColor(UIColor.black.withAlphaComponent(0.75).cgColor)
+				ctx.fillEllipse(in: hubRect)
+				ctx.setStrokeColor(accent.cgColor)
+				ctx.setLineWidth(1.4)
+				ctx.strokeEllipse(in: hubRect)
+				drawText("\(count)", in: hubRect, size: 11, color: .white)
+			} else {
+				ctx.setFillColor(UIColor(red: 0.08, green: 0.10, blue: 0.16, alpha: 0.82).cgColor)
+				ctx.fillEllipse(in: drawRect)
+				ctx.setStrokeColor(accent.cgColor)
+				ctx.setLineWidth(2.0)
+				ctx.strokeEllipse(in: drawRect)
+				drawText(item.label, in: drawRect, size: 10, color: .white)
+			}
+
+		case .thumbstick:
+			ctx.setFillColor(UIColor.black.withAlphaComponent(0.45).cgColor)
+			ctx.fillEllipse(in: drawRect)
+			ctx.setStrokeColor(accent.withAlphaComponent(0.75).cgColor)
+			ctx.setLineWidth(1.8)
+			ctx.strokeEllipse(in: drawRect)
+			let knob = drawRect.insetBy(dx: drawRect.width * 0.26, dy: drawRect.height * 0.26)
+			ctx.setFillColor(UIColor.white.withAlphaComponent(0.22).cgColor)
+			ctx.fillEllipse(in: knob)
+			ctx.strokeEllipse(in: knob)
+			drawText(item.label, in: knob, size: 12, color: .white)
+
+		case .dpad:
+			ctx.setFillColor(UIColor.black.withAlphaComponent(0.42).cgColor)
+			ctx.fillEllipse(in: drawRect)
+			ctx.setStrokeColor(accent.withAlphaComponent(0.70).cgColor)
+			ctx.setLineWidth(1.6)
+			ctx.strokeEllipse(in: drawRect)
+			let arm = drawRect.width * 0.32
+			let hBar = CGRect(x: drawRect.minX + 6, y: drawRect.midY - arm / 2, width: drawRect.width - 12, height: arm)
+			let vBar = CGRect(x: drawRect.midX - arm / 2, y: drawRect.minY + 6, width: arm, height: drawRect.height - 12)
+			ctx.setFillColor(UIColor.white.withAlphaComponent(0.22).cgColor)
+			ctx.addPath(UIBezierPath(roundedRect: hBar, cornerRadius: 4).cgPath); ctx.fillPath()
+			ctx.addPath(UIBezierPath(roundedRect: vBar, cornerRadius: 4).cgPath); ctx.fillPath()
+
+		case .trackpad:
+			let p = UIBezierPath(roundedRect: drawRect, cornerRadius: 12)
+			ctx.setFillColor(UIColor.black.withAlphaComponent(0.35).cgColor)
+			ctx.addPath(p.cgPath); ctx.fillPath()
+			ctx.setStrokeColor(accent.withAlphaComponent(0.65).cgColor)
+			ctx.setLineWidth(1.5)
+			ctx.setLineDash(phase: 0, lengths: [4, 3])
+			ctx.addPath(p.cgPath); ctx.strokePath()
+			drawText(item.label, in: drawRect, size: 10, color: .white)
+		}
+
+		ctx.restoreGState()
+		ctx.restoreGState()
+
+		// Outer border of preview card
+		ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.16).cgColor)
+		ctx.setLineWidth(1)
+		ctx.addPath(bgPath.cgPath)
+		ctx.strokePath()
+	}
+
+	private func drawText(_ text: String, in rect: CGRect, size: CGFloat, color: UIColor) {
+		let p = NSMutableParagraphStyle()
+		p.alignment = .center
+		let attrs: [NSAttributedString.Key: Any] = [
+			.font: UIFont.systemFont(ofSize: size, weight: .bold),
+			.foregroundColor: color,
+			.paragraphStyle: p
+		]
+		let ns = text as NSString
+		let sz = ns.size(withAttributes: attrs)
+		ns.draw(at: CGPoint(x: rect.midX - sz.width / 2, y: rect.midY - sz.height / 2), withAttributes: attrs)
+	}
+}
+
+// MARK: - Searchable Categorized Action Picker (Replaces Flat 100-Item Picker Wheels!)
+
+enum ActionChoiceCategory: String, CaseIterable {
+	case all = "All"
+	case gamepad = "Gamepad"
+	case presets = "Presets"
+	case keyboard = "Keyboard"
+	case mouse = "Mouse"
+	case special = "Special"
+}
+
+struct RebindActionChoice: Identifiable {
+	let id: String
+	let title: String
+	let shortLabel: String
+	let category: ActionChoiceCategory
+	let symbol: String
+	let action: VirtualControlAction
+
+	static func all(profiles: [VirtualGamepadProfile]) -> [RebindActionChoice] {
+		var list: [RebindActionChoice] = []
+
+		// Gamepad Triggers & Buttons
+		for t in VirtualTriggerSide.allCases {
+			list.append(RebindActionChoice(
+				id: "tr_\(t.rawValue)",
+				title: "Trigger \(t.defaultLabel)",
+				shortLabel: t.defaultLabel,
+				category: .gamepad,
+				symbol: "gamecontroller.fill",
+				action: .gamepadTrigger(t)
+			))
+		}
+		for b in VirtualGamepadButton.allCases {
+			list.append(RebindActionChoice(
+				id: "gp_\(b.rawValue)",
+				title: "Gamepad \(b.defaultLabel)",
+				shortLabel: b.defaultLabel,
+				category: .gamepad,
+				symbol: "circle.circle.fill",
+				action: .gamepadButton(b)
+			))
+		}
+
+		// Presets / Action Sets
+		list.append(RebindActionChoice(
+			id: "pr_cycle",
+			title: "Cycle Next Profile",
+			shortLabel: "NEXT",
+			category: .presets,
+			symbol: "arrow.left.arrow.right",
+			action: .cycleNextProfile
+		))
+		for p in profiles {
+			list.append(RebindActionChoice(
+				id: "pr_sw_\(p.id.uuidString)",
+				title: "Switch → \(p.name)",
+				shortLabel: String(p.name.prefix(7)),
+				category: .presets,
+				symbol: "square.stack.3d.up.fill",
+				action: .switchProfile(profileName: p.name)
+			))
+		}
+		for p in profiles {
+			list.append(RebindActionChoice(
+				id: "pr_hl_\(p.id.uuidString)",
+				title: "Hold Layer → \(p.name)",
+				shortLabel: String(p.name.prefix(7)),
+				category: .presets,
+				symbol: "square.stack.3d.down.right.fill",
+				action: .holdProfileLayer(profileName: p.name)
+			))
+		}
+
+		// Special & Ready Combos
+		list.append(RebindActionChoice(
+			id: "sp_sniper45",
+			title: "Sniper Slow-Aim (45%)",
+			shortLabel: "FOCUS",
+			category: .special,
+			symbol: "scope",
+			action: .sniperSens(multiplier: 0.45)
+		))
+		list.append(RebindActionChoice(
+			id: "sp_sniper25",
+			title: "Ultra Sniper Aim (25%)",
+			shortLabel: "SNIPE",
+			category: .special,
+			symbol: "scope",
+			action: .sniperSens(multiplier: 0.25)
+		))
+		list.append(RebindActionChoice(
+			id: "sp_gyro",
+			title: "Toggle Gyroscope",
+			shortLabel: "GYRO",
+			category: .special,
+			symbol: "gyroscope",
+			action: .toggleGyro
+		))
+		list.append(RebindActionChoice(
+			id: "sp_recenter",
+			title: "Recenter Gyro",
+			shortLabel: "ZERO",
+			category: .special,
+			symbol: "dot.scope",
+			action: .recenterGyro
+		))
+		list.append(RebindActionChoice(
+			id: "sp_l3r3",
+			title: "Combo L3 + R3 (Special / Ult)",
+			shortLabel: "ULT",
+			category: .special,
+			symbol: "bolt.fill",
+			action: .combo([.gamepadButton(.l3), .gamepadButton(.r3)])
+		))
+		list.append(RebindActionChoice(
+			id: "sp_lbrb",
+			title: "Combo LB + RB",
+			shortLabel: "LB+RB",
+			category: .special,
+			symbol: "bolt.fill",
+			action: .combo([.gamepadButton(.lb), .gamepadButton(.rb)])
+		))
+		list.append(RebindActionChoice(
+			id: "sp_alttab",
+			title: "Combo Alt + Tab",
+			shortLabel: "ALT+TAB",
+			category: .special,
+			symbol: "rectangle.stack.fill",
+			action: .combo([.keyboardKey(keyCode: 226, keyName: "ALT"), .keyboardKey(keyCode: 43, keyName: "TAB")])
+		))
+
+		// Mouse
+		for m in VirtualMouseButton.allCases {
+			list.append(RebindActionChoice(
+				id: "ms_\(m.rawValue)",
+				title: "Mouse \(m.defaultLabel)",
+				shortLabel: m.defaultLabel,
+				category: .mouse,
+				symbol: "computermouse.fill",
+				action: .mouseButton(m)
+			))
+		}
+
+		// Keyboard
+		for k in VirtualKeyboardKeySpec.catalog {
+			list.append(RebindActionChoice(
+				id: "kb_\(k.keyCode)",
+				title: "Key \(k.label)",
+				shortLabel: k.label,
+				category: .keyboard,
+				symbol: "keyboard",
+				action: .keyboardKey(keyCode: k.keyCode, keyName: k.label)
+			))
+		}
+
+		return list
+	}
+}
+
+struct SearchableActionPickerSheet: View {
+	let title: String
+	let profiles: [VirtualGamepadProfile]
+	let allowClear: Bool
+	let onPick: (VirtualControlAction?, String?) -> Void
+	@Environment(\.presentationMode) private var presentationMode
+
+	@State private var query: String = ""
+	@State private var selectedCategory: ActionChoiceCategory = .all
+
+	private var filteredChoices: [RebindActionChoice] {
+		let all = RebindActionChoice.all(profiles: profiles)
+		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+		return all.filter { item in
+			let catOK = (selectedCategory == .all || item.category == selectedCategory)
+			let searchOK = trimmed.isEmpty ||
+				item.title.localizedCaseInsensitiveContains(trimmed) ||
+				item.shortLabel.localizedCaseInsensitiveContains(trimmed)
+			return catOK && searchOK
+		}
+	}
+
+	var body: some View {
+		NavigationView {
+			VStack(spacing: 8) {
+				// Search input
+				HStack(spacing: 8) {
+					Image(systemName: "magnifyingglass")
+						.foregroundColor(.secondary)
+					TextField(L("gp.searchAction"), text: $query)
+						.autocapitalization(.none)
+						.disableAutocorrection(true)
+					if !query.isEmpty {
+						Button(action: { query = "" }) {
+							Image(systemName: "xmark.circle.fill")
+								.foregroundColor(.secondary)
+						}
+					}
+				}
+				.padding(9)
+				.background(Color.gray.opacity(0.16))
+				.cornerRadius(10)
+				.padding(.horizontal, 14)
+				.padding(.top, 8)
+
+				// Category Filter Pills
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 7) {
+						ForEach(ActionChoiceCategory.allCases, id: \.self) { cat in
+							let active = selectedCategory == cat
+							Button(action: { selectedCategory = cat }) {
+								Text(cat.rawValue)
+									.font(.system(size: 12, weight: .semibold))
+									.foregroundColor(active ? .white : .primary)
+									.padding(.horizontal, 11)
+									.padding(.vertical, 6)
+									.background(active ? Color.blue : Color.gray.opacity(0.18))
+									.cornerRadius(14)
+							}
+							.buttonStyle(BorderlessButtonStyle())
+						}
+					}
+					.padding(.horizontal, 14)
+				}
+
+				List {
+					if allowClear {
+						Button(action: {
+							onPick(nil, nil)
+							presentationMode.wrappedValue.dismiss()
+						}) {
+							HStack {
+								Image(systemName: "nosign")
+									.foregroundColor(.red)
+									.frame(width: 22)
+								Text("None (Clear Action)")
+									.foregroundColor(.red)
+								Spacer()
+							}
+						}
+					}
+
+					ForEach(filteredChoices) { choice in
+						Button(action: {
+							onPick(choice.action, choice.shortLabel)
+							presentationMode.wrappedValue.dismiss()
+						}) {
+							HStack(spacing: 10) {
+								Image(systemName: choice.symbol)
+									.font(.system(size: 14))
+									.foregroundColor(.blue)
+									.frame(width: 22)
+								VStack(alignment: .leading, spacing: 1) {
+									Text(choice.title)
+										.font(.system(size: 14, weight: .medium))
+										.foregroundColor(.primary)
+									Text(choice.category.rawValue)
+										.font(.caption)
+										.foregroundColor(.secondary)
+								}
+								Spacer()
+								Text(choice.shortLabel)
+									.font(.system(size: 11, weight: .bold, design: .monospaced))
+									.foregroundColor(.secondary)
+									.padding(.horizontal, 7)
+									.padding(.vertical, 3)
+									.background(Color.gray.opacity(0.15))
+									.cornerRadius(5)
+							}
+						}
+					}
+				}
+				.listStyle(PlainListStyle())
+			}
+			.navigationBarTitle(title, displayMode: .inline)
+			.navigationBarItems(trailing: Button(L("gp.close")) {
+				presentationMode.wrappedValue.dismiss()
+			})
+		}
+		.navigationViewStyle(StackNavigationViewStyle())
+	}
+}
+
+// MARK: - Refurbished 3-Tab Precision Inspector Sheet (Style | Action | Physics + Live Preview)
+
+private enum TuneActionPickerTarget: Identifiable {
+	case primary
+	case longPress
+	case doubleTap
+	case trackpadTap
+	case radialCenter
+	case radialNewSlice
+
+	var id: Int {
+		switch self {
+		case .primary: return 0
+		case .longPress: return 1
+		case .doubleTap: return 2
+		case .trackpadTap: return 3
+		case .radialCenter: return 4
+		case .radialNewSlice: return 5
+		}
+	}
+
+	var title: String {
+		switch self {
+		case .primary: return "Primary Action"
+		case .longPress: return L("gp.longPressAction")
+		case .doubleTap: return L("gp.doubleTapAction")
+		case .trackpadTap: return "Quick Tap Action"
+		case .radialCenter: return "Center Hub Action"
+		case .radialNewSlice: return "Add Sector Action"
+		}
+	}
+
+	var allowClear: Bool {
+		switch self {
+		case .primary, .radialNewSlice: return false
+		default: return true
+		}
+	}
+}
 
 struct ControlPrecisionInspectorSheet: View {
 	@ObservedObject var store = VirtualGamepadStore.shared
 	let controlId: UUID
 	@Binding var isPresented: Bool
 
+	@State private var selectedTab: Int = 0
 	@State private var newSliceLabel: String = ""
-	@State private var newSliceActionIndex: Int = 0
-	@State private var rebindIndex: Int = 0
-	@State private var longPressPickIndex: Int = 0
-	@State private var doubleTapPickIndex: Int = 0
+	@State private var activeActionPicker: TuneActionPickerTarget? = nil
 
 	private var control: VirtualControlItem? {
 		store.activeProfile.controls.first(where: { $0.id == controlId })
@@ -350,190 +959,402 @@ struct ControlPrecisionInspectorSheet: View {
 		NavigationView {
 			Group {
 				if let item = control {
-					Form {
-						Section(header: Text("Appearance & Label")) {
-							HStack {
-								Text("Label")
-								TextField("Label", text: Binding(
-									get: { item.label },
-									set: { val in update { $0.label = val } }
-								))
-								.multilineTextAlignment(.trailing)
-							}
+					VStack(spacing: 0) {
+						// Pinned Live Control Preview + 3-Tab Switcher
+						VStack(spacing: 8) {
+							HStack(spacing: 12) {
+								LiveControlPreviewView(item: item, theme: store.activeProfile.theme)
+									.frame(width: 148, height: 82)
 
-							VStack(alignment: .leading) {
-								HStack {
-									Text(L("gp.size"))
-									Spacer()
-									Text("\(Int(round(item.scale * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(value: Binding(get: { item.scale }, set: { v in update { $0.scale = v } }), in: 0.45...2.4)
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text(L("gp.width"))
-									Spacer()
-									Text("\(Int(round(item.widthScale * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(value: Binding(get: { item.widthScale }, set: { v in update { $0.widthScale = v } }), in: 0.45...2.8)
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text(L("gp.height"))
-									Spacer()
-									Text("\(Int(round(item.heightScale * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(value: Binding(get: { item.heightScale }, set: { v in update { $0.heightScale = v } }), in: 0.45...2.8)
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text("Opacity")
-									Spacer()
-									Text("\(Int(round(item.opacity * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(value: Binding(get: { item.opacity }, set: { v in update { $0.opacity = v } }), in: 0.15...1.0)
-							}
-
-							colorSwatchRow(title: "Accent Color", selectedHex: item.accentHex) { hex in
-								update { $0.accentHex = hex }
-							}
-
-							colorSwatchRow(title: L("gp.fillColor"), selectedHex: item.fillHex) { hex in
-								update { $0.fillHex = hex }
-							}
-
-							colorSwatchRow(title: L("gp.borderColor"), selectedHex: item.borderHex) { hex in
-								update { $0.borderHex = hex }
-							}
-
-							colorSwatchRow(title: L("gp.textColor"), selectedHex: item.textHex) { hex in
-								update { $0.textHex = hex }
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text(L("gp.borderWidth"))
-									Spacer()
-									Text(String(format: "%.1f pt", item.borderWidth)).foregroundColor(.secondary)
-								}
-								Slider(value: Binding(get: { item.borderWidth }, set: { v in update { $0.borderWidth = v } }), in: 0.5...4.5)
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text(L("gp.fontSize"))
-									Spacer()
-									Text("\(Int(round(item.fontSizeScale * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(value: Binding(get: { item.fontSizeScale }, set: { v in update { $0.fontSizeScale = v } }), in: 0.60...1.80)
-							}
-
-							Toggle("Custom Corner Radius", isOn: Binding(
-								get: { item.cornerRadiusOverride != nil },
-								set: { on in update { $0.cornerRadiusOverride = on ? 12.0 : nil } }
-							))
-							if let cr = item.cornerRadiusOverride {
-								VStack(alignment: .leading) {
-									HStack {
-										Text(L("gp.cornerRadius"))
-										Spacer()
-										Text("\(Int(round(cr))) pt").foregroundColor(.secondary)
-									}
-									Slider(value: Binding(get: { cr }, set: { v in update { $0.cornerRadiusOverride = v } }), in: 0...36)
-								}
-							}
-
-							// SF Symbol Icon Picker
-							VStack(alignment: .leading, spacing: 6) {
-								HStack {
-									Text(L("gp.icon"))
-									Spacer()
-									if item.sfSymbol != nil {
-										Button("Clear Icon") { update { $0.sfSymbol = nil } }
-											.font(.caption)
-											.foregroundColor(.red)
-									}
-								}
-								ScrollView(.horizontal, showsIndicators: false) {
-									HStack(spacing: 8) {
-										ForEach(VirtualButtonIcons.catalog, id: \.symbol) { entry in
-											let active = item.sfSymbol == entry.symbol
-											Button(action: { update { $0.sfSymbol = entry.symbol } }) {
-												Image(systemName: entry.symbol)
-													.font(.system(size: 16, weight: .semibold))
-													.foregroundColor(active ? .black : .primary)
-													.frame(width: 34, height: 34)
-													.background(active ? Color.blue : Color.gray.opacity(0.2))
-													.cornerRadius(8)
-											}
-											.buttonStyle(BorderlessButtonStyle())
+								VStack(alignment: .leading, spacing: 4) {
+									Text(item.label.isEmpty ? "Control" : item.label)
+										.font(.system(size: 16, weight: .bold))
+										.lineLimit(1)
+									Text(subtitleText(for: item))
+										.font(.caption)
+										.foregroundColor(.secondary)
+										.lineLimit(2)
+									HStack(spacing: 6) {
+										if item.isPositionLocked {
+											Text("🔒 Locked")
+												.font(.system(size: 10, weight: .bold))
+												.foregroundColor(.orange)
+												.padding(.horizontal, 6)
+												.padding(.vertical, 2)
+												.background(Color.orange.opacity(0.18))
+												.cornerRadius(4)
+										}
+										if abs(item.rotationDegrees) >= 1 {
+											Text("\(Int(round(item.rotationDegrees)))°")
+												.font(.system(size: 10, weight: .bold, design: .monospaced))
+												.foregroundColor(.blue)
+												.padding(.horizontal, 6)
+												.padding(.vertical, 2)
+												.background(Color.blue.opacity(0.15))
+												.cornerRadius(4)
+										}
+										if item.kind == .button {
+											Text(item.shape.displayName)
+												.font(.system(size: 10, weight: .semibold))
+												.foregroundColor(.secondary)
+												.padding(.horizontal, 6)
+												.padding(.vertical, 2)
+												.background(Color.gray.opacity(0.16))
+												.cornerRadius(4)
 										}
 									}
-									.padding(.vertical, 2)
 								}
+								Spacer()
 							}
+							.padding(.horizontal, 14)
+							.padding(.top, 8)
+
+							Picker("Section", selection: $selectedTab) {
+								Text(L("gp.tabStyle")).tag(0)
+								Text(L("gp.tabAction")).tag(1)
+								Text(L("gp.tabPhysics")).tag(2)
+							}
+							.pickerStyle(SegmentedPickerStyle())
+							.padding(.horizontal, 14)
+							.padding(.bottom, 8)
 						}
+						.background(Color(UIColor.secondarySystemGroupedBackground))
 
-						Section(header: Text("Alignment & Style")) {
-							HStack(spacing: 8) {
-								Button(L("gp.flipX")) { store.mirrorControlX(id: controlId) }
-									.buttonStyle(BorderlessButtonStyle())
-								Spacer()
-								Button(L("gp.centerX")) { store.alignControlCenterX(id: controlId) }
-									.buttonStyle(BorderlessButtonStyle())
-								Spacer()
-								Button(L("gp.centerY")) { store.alignControlCenterY(id: controlId) }
-									.buttonStyle(BorderlessButtonStyle())
+						Form {
+							if selectedTab == 0 {
+								styleTabSections(for: item)
+							} else if selectedTab == 1 {
+								actionTabSections(for: item)
+							} else {
+								physicsTabSections(for: item)
 							}
-							HStack(spacing: 12) {
-								Button(L("gp.copyStyle")) { store.copyStyle(from: controlId) }
-									.buttonStyle(BorderlessButtonStyle())
-								Spacer()
-								Button(L("gp.pasteStyle")) { store.pasteStyle(to: controlId) }
-									.buttonStyle(BorderlessButtonStyle())
-									.disabled(store.copiedStyle == nil)
-							}
-							Button("Reset Size (100%)") {
-								update {
-									$0.scale = 1.0
-									$0.widthScale = 1.0
-									$0.heightScale = 1.0
-								}
-							}
-						}
-
-						kindSpecificSections(for: item)
-
-						Section {
-							Button("Duplicate Control") {
-								store.duplicateControl(id: controlId)
-								isPresented = false
-							}
-							Button("Delete Control") {
-								store.deleteControl(id: controlId)
-								isPresented = false
-							}
-							.foregroundColor(.red)
 						}
 					}
 				} else {
 					Text("Control no longer exists.")
 				}
 			}
-			.navigationBarTitle("Tune Control", displayMode: .inline)
-			.navigationBarItems(trailing: Button("Done") { isPresented = false })
+			.navigationBarTitle(L("gp.tuneTitle"), displayMode: .inline)
+			.navigationBarItems(trailing: Button(L("gp.done")) { isPresented = false })
 		}
 		.navigationViewStyle(StackNavigationViewStyle())
+		.sheet(item: $activeActionPicker) { target in
+			SearchableActionPickerSheet(
+				title: target.title,
+				profiles: store.profiles,
+				allowClear: target.allowClear
+			) { chosenAction, chosenShortLabel in
+				handlePickedAction(target: target, action: chosenAction, shortLabel: chosenShortLabel)
+			}
+		}
 	}
 
-	@ViewBuilder
-	private func kindSpecificSections(for item: VirtualControlItem) -> some View {
+	private func subtitleText(for item: VirtualControlItem) -> String {
 		switch item.kind {
 		case .button:
-			Section(header: Text("Button Behavior")) {
+			let act = item.action?.displayName ?? "No Action"
+			return "\(act) • \(item.behavior.displayName)"
+		case .thumbstick(let mode):
+			return "\(mode.displayName) • \(item.stickCurve.displayName)"
+		case .dpad(let mode):
+			return "\(mode.displayName) • \(item.dpadEightWay ? "8-Way" : "4-Way")"
+		case .trackpad:
+			return "\(item.trackpadMode.displayName) • \(String(format: "%.1fx", item.trackpadSensitivityX))"
+		case .radialMenu:
+			return item.radialAlwaysOpen
+				? "Always-Open Ring • \(item.radialSlices.count) sectors"
+				: "Pop-Out Wheel • \(item.radialSlices.count) sectors"
+		}
+	}
+
+	private func handlePickedAction(target: TuneActionPickerTarget, action: VirtualControlAction?, shortLabel: String?) {
+		switch target {
+		case .primary:
+			guard let act = action else { return }
+			update {
+				$0.action = act
+				if let sl = shortLabel { $0.label = sl }
+			}
+		case .longPress:
+			update { $0.longPressAction = action }
+		case .doubleTap:
+			update { $0.doubleTapAction = action }
+		case .trackpadTap:
+			update { $0.trackpadTapAction = action }
+		case .radialCenter:
+			update { $0.radialCenterAction = action }
+		case .radialNewSlice:
+			guard let act = action else { return }
+			let trimmed = newSliceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+			let lbl = trimmed.isEmpty ? (shortLabel ?? act.shortLabel) : trimmed
+			let slice = VirtualRadialSlice(label: lbl, action: act)
+			update { $0.radialSlices.append(slice) }
+			newSliceLabel = ""
+		}
+	}
+
+	// MARK: Tab 0 — Style (Shape, Rotation, Size, Colors, Icon)
+
+	@ViewBuilder
+	private func styleTabSections(for item: VirtualControlItem) -> some View {
+		Section(header: Text("Label & Shape")) {
+			HStack {
+				Text("Label")
+				TextField("Label", text: Binding(
+					get: { item.label },
+					set: { val in update { $0.label = val } }
+				))
+				.multilineTextAlignment(.trailing)
+			}
+
+			if item.kind == .button {
+				VStack(alignment: .leading, spacing: 8) {
+					Text("Button Shape (8 Shapes)")
+						.font(.caption)
+						.foregroundColor(.secondary)
+					let row1: [VirtualButtonShape] = [.circle, .pill, .roundedRect, .pedal]
+					let row2: [VirtualButtonShape] = [.diamond, .hexagon, .arcSector, .ring]
+					HStack(spacing: 6) {
+						ForEach(row1, id: \.self) { shape in
+							shapeChip(shape, selected: item.shape == shape) {
+								update { $0.shape = shape }
+							}
+						}
+					}
+					HStack(spacing: 6) {
+						ForEach(row2, id: \.self) { shape in
+							shapeChip(shape, selected: item.shape == shape) {
+								update { $0.shape = shape }
+							}
+						}
+					}
+				}
+				.padding(.vertical, 3)
+			}
+
+			// Free Rotation (-180° ... +180°) + Quick Angle Presets
+			VStack(alignment: .leading, spacing: 6) {
+				HStack {
+					Text(L("gp.rotation"))
+					Spacer()
+					Text("\(Int(round(item.rotationDegrees)))°")
+						.font(.system(size: 13, weight: .semibold, design: .monospaced))
+						.foregroundColor(.secondary)
+				}
+				Slider(
+					value: Binding(
+						get: { item.rotationDegrees },
+						set: { v in update { $0.rotationDegrees = v } }
+					),
+					in: -180.0...180.0,
+					step: 1.0
+				)
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 6) {
+						ForEach([-90.0, -45.0, -30.0, 0.0, 30.0, 45.0, 90.0], id: \.self) { deg in
+							let active = abs(item.rotationDegrees - deg) < 0.5
+							Button(action: { update { $0.rotationDegrees = deg } }) {
+								Text("\(Int(deg))°")
+									.font(.system(size: 11, weight: .bold))
+									.foregroundColor(active ? .white : .primary)
+									.padding(.horizontal, 9)
+									.padding(.vertical, 4)
+									.background(active ? Color.blue : Color.gray.opacity(0.18))
+									.cornerRadius(6)
+							}
+							.buttonStyle(BorderlessButtonStyle())
+						}
+					}
+				}
+			}
+			.padding(.vertical, 2)
+		}
+
+		Section(header: Text("Dimensions & Opacity")) {
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.size"))
+					Spacer()
+					Text("\(Int(round(item.scale * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(value: Binding(get: { item.scale }, set: { v in update { $0.scale = v } }), in: 0.45...2.4)
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.width"))
+					Spacer()
+					Text("\(Int(round(item.widthScale * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(value: Binding(get: { item.widthScale }, set: { v in update { $0.widthScale = v } }), in: 0.45...2.8)
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.height"))
+					Spacer()
+					Text("\(Int(round(item.heightScale * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(value: Binding(get: { item.heightScale }, set: { v in update { $0.heightScale = v } }), in: 0.45...2.8)
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.opacity"))
+					Spacer()
+					Text("\(Int(round(item.opacity * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(value: Binding(get: { item.opacity }, set: { v in update { $0.opacity = v } }), in: 0.15...1.0)
+			}
+		}
+
+		Section(header: Text("Colors, Border & Icon")) {
+			colorSwatchRow(title: "Accent Color", selectedHex: item.accentHex) { hex in
+				update { $0.accentHex = hex }
+			}
+			colorSwatchRow(title: L("gp.fillColor"), selectedHex: item.fillHex) { hex in
+				update { $0.fillHex = hex }
+			}
+			colorSwatchRow(title: L("gp.borderColor"), selectedHex: item.borderHex) { hex in
+				update { $0.borderHex = hex }
+			}
+			colorSwatchRow(title: L("gp.textColor"), selectedHex: item.textHex) { hex in
+				update { $0.textHex = hex }
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.borderWidth"))
+					Spacer()
+					Text(String(format: "%.1f pt", item.borderWidth)).foregroundColor(.secondary)
+				}
+				Slider(value: Binding(get: { item.borderWidth }, set: { v in update { $0.borderWidth = v } }), in: 0.5...4.5)
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.fontSize"))
+					Spacer()
+					Text("\(Int(round(item.fontSizeScale * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(value: Binding(get: { item.fontSizeScale }, set: { v in update { $0.fontSizeScale = v } }), in: 0.60...1.80)
+			}
+
+			Toggle("Custom Corner Radius", isOn: Binding(
+				get: { item.cornerRadiusOverride != nil },
+				set: { on in update { $0.cornerRadiusOverride = on ? 12.0 : nil } }
+			))
+			if let cr = item.cornerRadiusOverride {
+				VStack(alignment: .leading) {
+					HStack {
+						Text(L("gp.cornerRadius"))
+						Spacer()
+						Text("\(Int(round(cr))) pt").foregroundColor(.secondary)
+					}
+					Slider(value: Binding(get: { cr }, set: { v in update { $0.cornerRadiusOverride = v } }), in: 0...36)
+				}
+			}
+
+			VStack(alignment: .leading, spacing: 6) {
+				HStack {
+					Text(L("gp.icon"))
+					Spacer()
+					if item.sfSymbol != nil {
+						Button("Clear Icon") { update { $0.sfSymbol = nil } }
+							.font(.caption)
+							.foregroundColor(.red)
+					}
+				}
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 8) {
+						ForEach(VirtualButtonIcons.catalog, id: \.symbol) { entry in
+							let active = item.sfSymbol == entry.symbol
+							Button(action: { update { $0.sfSymbol = entry.symbol } }) {
+								Image(systemName: entry.symbol)
+									.font(.system(size: 16, weight: .semibold))
+									.foregroundColor(active ? .white : .primary)
+									.frame(width: 34, height: 34)
+									.background(active ? Color.blue : Color.gray.opacity(0.2))
+									.cornerRadius(8)
+							}
+							.buttonStyle(BorderlessButtonStyle())
+						}
+					}
+					.padding(.vertical, 2)
+				}
+			}
+
+			HStack(spacing: 12) {
+				Button(L("gp.copyStyle")) { store.copyStyle(from: controlId) }
+					.buttonStyle(BorderlessButtonStyle())
+				Spacer()
+				Button(L("gp.pasteStyle")) { store.pasteStyle(to: controlId) }
+					.buttonStyle(BorderlessButtonStyle())
+					.disabled(store.copiedStyle == nil)
+			}
+		}
+	}
+
+	private func shapeChip(_ shape: VirtualButtonShape, selected: Bool, onTap: @escaping () -> Void) -> some View {
+		Button(action: onTap) {
+			VStack(spacing: 3) {
+				Image(systemName: shapeSymbol(shape))
+					.font(.system(size: 15, weight: .semibold))
+				Text(shape.displayName)
+					.font(.system(size: 10, weight: .semibold))
+					.lineLimit(1)
+			}
+			.foregroundColor(selected ? .white : .primary)
+			.frame(maxWidth: .infinity)
+			.padding(.vertical, 7)
+			.background(selected ? Color.blue : Color.gray.opacity(0.16))
+			.cornerRadius(8)
+		}
+		.buttonStyle(BorderlessButtonStyle())
+	}
+
+	private func shapeSymbol(_ shape: VirtualButtonShape) -> String {
+		switch shape {
+		case .circle: return "circle.fill"
+		case .pill: return "capsule.fill"
+		case .roundedRect: return "app.fill"
+		case .pedal: return "rectangle.portrait.fill"
+		case .diamond: return "diamond.fill"
+		case .hexagon: return "hexagon.fill"
+		case .arcSector: return "moon.fill"
+		case .ring: return "circle"
+		}
+	}
+
+	// MARK: Tab 1 — Action (Searchable Rebind, Press/Lock Mode, Multi-Action, Radial/Ring)
+
+	@ViewBuilder
+	private func actionTabSections(for item: VirtualControlItem) -> some View {
+		switch item.kind {
+		case .button:
+			Section(header: Text(L("gp.rebindAction"))) {
+				Button(action: { activeActionPicker = .primary }) {
+					HStack {
+						VStack(alignment: .leading, spacing: 2) {
+							Text("Primary Action")
+								.foregroundColor(.primary)
+							Text(item.action?.displayName ?? "None")
+								.font(.caption)
+								.foregroundColor(.blue)
+						}
+						Spacer()
+						Text("Change...")
+							.font(.caption)
+							.fontWeight(.semibold)
+							.foregroundColor(.blue)
+						Image(systemName: "chevron.right")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					}
+				}
+			}
+
+			Section(header: Text("Press & Lock Mode")) {
 				Picker("Press Mode", selection: Binding(get: { item.behavior }, set: { v in update { $0.behavior = v } })) {
 					ForEach(VirtualButtonBehavior.allCases, id: \.self) { b in
 						Text(b.displayName).tag(b)
@@ -542,26 +1363,36 @@ struct ControlPrecisionInspectorSheet: View {
 				.pickerStyle(SegmentedPickerStyle())
 
 				if item.behavior == .swipeLock {
-					Text("Swipe finger UP on this button during gameplay to lock it ON (cruise control). Tap again to release.")
+					Text("Swipe finger UP on this button during gameplay to lock it ON. Tap again to release.")
+						.font(.caption)
+						.foregroundColor(.secondary)
+				} else if item.behavior == .autoHoldLock {
+					VStack(alignment: .leading, spacing: 4) {
+						HStack {
+							Text(L("gp.autoLockTime"))
+							Spacer()
+							Text(String(format: "%.2fs", item.autoLockSeconds)).foregroundColor(.secondary)
+						}
+						Slider(
+							value: Binding(get: { item.autoLockSeconds }, set: { v in update { $0.autoLockSeconds = v } }),
+							in: 0.45...3.0,
+							step: 0.05
+						)
+						Text("Hold continuously until the circular progress arc completes to lock ON. Tap again to unlock.")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					}
+				} else if item.behavior == .toggle {
+					Text("Tap once to keep pressed ON, tap again to release.")
 						.font(.caption)
 						.foregroundColor(.secondary)
 				}
-
-				Picker("Shape", selection: Binding(get: { item.shape }, set: { v in update { $0.shape = v } })) {
-					ForEach(VirtualButtonShape.allCases, id: \.self) { s in
-						Text(s.displayName).tag(s)
-					}
-				}
-				.pickerStyle(SegmentedPickerStyle())
 
 				if case .gamepadTrigger = item.action {
 					Toggle("Analog Trigger Slide (0–100%)", isOn: Binding(
 						get: { item.analogTriggerSlide },
 						set: { v in update { $0.analogTriggerSlide = v } }
 					))
-					Text("Slide finger vertically to modulate throttle/brake analog level smoothly.")
-						.font(.caption)
-						.foregroundColor(.secondary)
 				}
 
 				Toggle(L("gp.turbo"), isOn: Binding(
@@ -581,50 +1412,20 @@ struct ControlPrecisionInspectorSheet: View {
 				}
 			}
 
-			Section(header: Text(L("gp.rebindAction"))) {
-				let choices = RebindActionChoice.all(profiles: store.profiles)
-				Picker("Primary Action", selection: $rebindIndex) {
-					ForEach(0..<choices.count, id: \.self) { idx in
-						Text(choices[idx].title).tag(idx)
-					}
-				}
-				Button("Apply Primary Action") {
-					let chosen = choices[rebindIndex]
-					update {
-						$0.action = chosen.action
-						$0.label = chosen.shortLabel
-					}
-				}
-			}
-
 			Section(header: Text(L("gp.multiAction"))) {
-				let secChoices = RebindActionChoice.all(profiles: store.profiles)
+				Button(action: { activeActionPicker = .longPress }) {
+					HStack {
+						VStack(alignment: .leading, spacing: 2) {
+							Text(L("gp.longPressAction")).foregroundColor(.primary)
+							Text(item.longPressAction?.displayName ?? "None")
+								.font(.caption)
+								.foregroundColor(item.longPressAction != nil ? .blue : .secondary)
+						}
+						Spacer()
+						Text("Pick...").font(.caption).foregroundColor(.blue)
+					}
+				}
 
-				HStack {
-					Text(L("gp.longPressAction"))
-					Spacer()
-					Text(item.longPressAction?.displayName ?? "None")
-						.font(.caption)
-						.foregroundColor(.secondary)
-				}
-				Picker("Pick Long-Press", selection: $longPressPickIndex) {
-					ForEach(0..<secChoices.count, id: \.self) { idx in
-						Text(secChoices[idx].title).tag(idx)
-					}
-				}
-				HStack {
-					Button("Set Long-Press") {
-						let chosen = secChoices[longPressPickIndex]
-						update { $0.longPressAction = chosen.action }
-					}
-					.buttonStyle(BorderlessButtonStyle())
-					Spacer()
-					if item.longPressAction != nil {
-						Button("Clear") { update { $0.longPressAction = nil } }
-							.foregroundColor(.red)
-							.buttonStyle(BorderlessButtonStyle())
-					}
-				}
 				if item.longPressAction != nil {
 					VStack(alignment: .leading) {
 						HStack {
@@ -636,33 +1437,204 @@ struct ControlPrecisionInspectorSheet: View {
 					}
 				}
 
-				HStack {
-					Text(L("gp.doubleTapAction"))
-					Spacer()
-					Text(item.doubleTapAction?.displayName ?? "None")
-						.font(.caption)
-						.foregroundColor(.secondary)
-				}
-				Picker("Pick Double-Tap", selection: $doubleTapPickIndex) {
-					ForEach(0..<secChoices.count, id: \.self) { idx in
-						Text(secChoices[idx].title).tag(idx)
-					}
-				}
-				HStack {
-					Button("Set Double-Tap") {
-						let chosen = secChoices[doubleTapPickIndex]
-						update { $0.doubleTapAction = chosen.action }
-					}
-					.buttonStyle(BorderlessButtonStyle())
-					Spacer()
-					if item.doubleTapAction != nil {
-						Button("Clear") { update { $0.doubleTapAction = nil } }
-							.foregroundColor(.red)
-							.buttonStyle(BorderlessButtonStyle())
+				Button(action: { activeActionPicker = .doubleTap }) {
+					HStack {
+						VStack(alignment: .leading, spacing: 2) {
+							Text(L("gp.doubleTapAction")).foregroundColor(.primary)
+							Text(item.doubleTapAction?.displayName ?? "None")
+								.font(.caption)
+								.foregroundColor(item.doubleTapAction != nil ? .blue : .secondary)
+						}
+						Spacer()
+						Text("Pick...").font(.caption).foregroundColor(.blue)
 					}
 				}
 			}
 
+		case .radialMenu:
+			Section(header: Text("Circular Ring / Wheel Mode")) {
+				Toggle(L("gp.ringAlwaysOpen"), isOn: Binding(
+					get: { item.radialAlwaysOpen },
+					set: { v in update { $0.radialAlwaysOpen = v } }
+				))
+				Text(item.radialAlwaysOpen
+					 ? "All sectors stay permanently visible around a ring — tap or slide between sectors directly."
+					 : "Compact button that expands into a pop-out radial wheel when held.")
+					.font(.caption)
+					.foregroundColor(.secondary)
+
+				VStack(alignment: .leading) {
+					HStack {
+						Text(L("gp.ringRadius"))
+						Spacer()
+						Text(String(format: "%.2fx", item.radialRadiusScale)).foregroundColor(.secondary)
+					}
+					Slider(value: Binding(get: { item.radialRadiusScale }, set: { v in update { $0.radialRadiusScale = v } }), in: 0.60...1.75)
+				}
+
+				if item.radialAlwaysOpen {
+					Button(action: { activeActionPicker = .radialCenter }) {
+						HStack {
+							VStack(alignment: .leading, spacing: 2) {
+								Text("Center Hub Action").foregroundColor(.primary)
+								Text(item.radialCenterAction?.displayName ?? "None")
+									.font(.caption)
+									.foregroundColor(item.radialCenterAction != nil ? .blue : .secondary)
+							}
+							Spacer()
+							Text("Pick...").font(.caption).foregroundColor(.blue)
+						}
+					}
+				}
+			}
+
+			Section(header: Text("Sectors (\(item.radialSlices.count) / 12)")) {
+				ForEach(item.radialSlices) { slice in
+					HStack {
+						VStack(alignment: .leading) {
+							Text(slice.label).fontWeight(.semibold)
+							Text(slice.action.displayName).font(.caption).foregroundColor(.secondary)
+						}
+						Spacer()
+						if item.radialSlices.count > 2 {
+							Button(action: {
+								update { $0.radialSlices.removeAll { $0.id == slice.id } }
+							}) {
+								Image(systemName: "trash").foregroundColor(.red)
+							}
+							.buttonStyle(BorderlessButtonStyle())
+						}
+					}
+				}
+
+				if item.radialSlices.count < 12 {
+					TextField("Custom sector label (optional)", text: $newSliceLabel)
+					Button(action: { activeActionPicker = .radialNewSlice }) {
+						HStack {
+							Image(systemName: "plus.circle.fill").foregroundColor(.blue)
+							Text("Add Sector (Search All Actions)...")
+								.fontWeight(.semibold)
+								.foregroundColor(.blue)
+						}
+					}
+				}
+			}
+
+		case .thumbstick(let mode):
+			Section(header: Text("Stick Output Target")) {
+				Picker("Stick Mode", selection: Binding(
+					get: { mode },
+					set: { newMode in update { $0.kind = .thumbstick(newMode); $0.label = newMode.defaultLabel } }
+				)) {
+					ForEach(VirtualStickMode.allCases, id: \.self) { m in
+						Text(m.displayName).tag(m)
+					}
+				}
+				.pickerStyle(SegmentedPickerStyle())
+			}
+
+		case .dpad(let mode):
+			Section(header: Text("D-Pad Output Mode")) {
+				Picker("Output Mode", selection: Binding(
+					get: { mode },
+					set: { newMode in update { $0.kind = .dpad(newMode) } }
+				)) {
+					ForEach(VirtualDPadMode.allCases, id: \.self) { m in
+						Text(m.displayName).tag(m)
+					}
+				}
+				.pickerStyle(SegmentedPickerStyle())
+			}
+
+		case .trackpad:
+			Section(header: Text("Trackpad Output")) {
+				Picker("Output Target", selection: Binding(
+					get: { item.trackpadMode },
+					set: { v in update { $0.trackpadMode = v } }
+				)) {
+					ForEach(VirtualTrackpadMode.allCases, id: \.self) { m in
+						Text(m.displayName).tag(m)
+					}
+				}
+				.pickerStyle(SegmentedPickerStyle())
+
+				Button(action: { activeActionPicker = .trackpadTap }) {
+					HStack {
+						VStack(alignment: .leading, spacing: 2) {
+							Text("Quick Tap Action").foregroundColor(.primary)
+							Text(item.trackpadTapAction?.displayName ?? "None")
+								.font(.caption)
+								.foregroundColor(item.trackpadTapAction != nil ? .blue : .secondary)
+						}
+						Spacer()
+						Text("Pick...").font(.caption).foregroundColor(.blue)
+					}
+				}
+			}
+		}
+	}
+
+	// MARK: Tab 2 — Physics, Locking & Alignment
+
+	@ViewBuilder
+	private func physicsTabSections(for item: VirtualControlItem) -> some View {
+		Section(header: Text("Position & Editor Lock")) {
+			Toggle(L("gp.lockPosition"), isOn: Binding(
+				get: { item.isPositionLocked },
+				set: { v in update { $0.isPositionLocked = v } }
+			))
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text("Position X")
+					Spacer()
+					Text("\(Int(round(item.x * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(
+					value: Binding(get: { item.x }, set: { v in update { $0.x = v } }),
+					in: 0.04...0.96
+				)
+				.disabled(item.isPositionLocked)
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text("Position Y")
+					Spacer()
+					Text("\(Int(round(item.y * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(
+					value: Binding(get: { item.y }, set: { v in update { $0.y = v } }),
+					in: 0.06...0.94
+				)
+				.disabled(item.isPositionLocked)
+			}
+
+			HStack(spacing: 8) {
+				Button(L("gp.flipX")) { store.mirrorControlX(id: controlId) }
+					.buttonStyle(BorderlessButtonStyle())
+					.disabled(item.isPositionLocked)
+				Spacer()
+				Button(L("gp.centerX")) { store.alignControlCenterX(id: controlId) }
+					.buttonStyle(BorderlessButtonStyle())
+					.disabled(item.isPositionLocked)
+				Spacer()
+				Button(L("gp.centerY")) { store.alignControlCenterY(id: controlId) }
+					.buttonStyle(BorderlessButtonStyle())
+					.disabled(item.isPositionLocked)
+			}
+
+			Button("Reset Size & Rotation") {
+				update {
+					$0.scale = 1.0
+					$0.widthScale = 1.0
+					$0.heightScale = 1.0
+					$0.rotationDegrees = 0.0
+				}
+			}
+		}
+
+		switch item.kind {
 		case .thumbstick(let mode):
 			Section(header: Text("Stick Precision")) {
 				Toggle("Floating Stick Origin", isOn: Binding(
@@ -711,17 +1683,8 @@ struct ControlPrecisionInspectorSheet: View {
 				}
 			}
 
-		case .dpad(let mode):
+		case .dpad:
 			Section(header: Text("D-Pad Precision")) {
-				Picker("Output Mode", selection: Binding(
-					get: { mode },
-					set: { newMode in update { $0.kind = .dpad(newMode) } }
-				)) {
-					ForEach(VirtualDPadMode.allCases, id: \.self) { m in
-						Text(m.displayName).tag(m)
-					}
-				}
-
 				Toggle("8-Way Diagonals", isOn: Binding(
 					get: { item.dpadEightWay },
 					set: { v in update { $0.dpadEightWay = v } }
@@ -738,17 +1701,7 @@ struct ControlPrecisionInspectorSheet: View {
 			}
 
 		case .trackpad:
-			Section(header: Text("Touch Aim / Trackpad")) {
-				Picker("Output Target", selection: Binding(
-					get: { item.trackpadMode },
-					set: { v in update { $0.trackpadMode = v } }
-				)) {
-					ForEach(VirtualTrackpadMode.allCases, id: \.self) { m in
-						Text(m.displayName).tag(m)
-					}
-				}
-				.pickerStyle(SegmentedPickerStyle())
-
+			Section(header: Text("Touch Aim Physics")) {
 				VStack(alignment: .leading) {
 					HStack {
 						Text("Horizontal Sensitivity")
@@ -793,9 +1746,6 @@ struct ControlPrecisionInspectorSheet: View {
 							Text("\(Int(round(item.trackpadDeadzoneBoost * 100)))%").foregroundColor(.secondary)
 						}
 						Slider(value: Binding(get: { item.trackpadDeadzoneBoost }, set: { v in update { $0.trackpadDeadzoneBoost = v } }), in: 0.0...0.35)
-						Text("Raises minimum right-stick output so small finger movements immediately move the camera.")
-							.font(.caption)
-							.foregroundColor(.secondary)
 					}
 				}
 
@@ -803,56 +1753,29 @@ struct ControlPrecisionInspectorSheet: View {
 					get: { item.trackpadInvertY },
 					set: { v in update { $0.trackpadInvertY = v } }
 				))
-
-				Picker("Quick Tap Action", selection: Binding(
-					get: { tapActionTag(item.trackpadTapAction) },
-					set: { tag in update { $0.trackpadTapAction = actionForTapTag(tag) } }
-				)) {
-					Text("None").tag(0)
-					Text("Left Mouse Click").tag(1)
-					Text("Right Mouse Click").tag(2)
-					Text("Gamepad R3").tag(3)
-					Text("Gamepad A").tag(4)
-					Text("Gamepad RT").tag(5)
-				}
 			}
 
-		case .radialMenu:
-			Section(header: Text("Radial Wheel Slices (\(item.radialSlices.count))")) {
-				ForEach(item.radialSlices) { slice in
-					HStack {
-						VStack(alignment: .leading) {
-							Text(slice.label).fontWeight(.semibold)
-							Text(slice.action.displayName).font(.caption).foregroundColor(.secondary)
-						}
-						Spacer()
-						if item.radialSlices.count > 2 {
-							Button(action: {
-								update { $0.radialSlices.removeAll { $0.id == slice.id } }
-							}) {
-								Image(systemName: "trash").foregroundColor(.red)
-							}
-							.buttonStyle(BorderlessButtonStyle())
-						}
-					}
-				}
+		case .button, .radialMenu:
+			EmptyView()
+		}
 
-				if item.radialSlices.count < 8 {
-					let quickActions = RadialQuickAction.presets
-					TextField("New slice label (optional)", text: $newSliceLabel)
-					Picker("Slice Action", selection: $newSliceActionIndex) {
-						ForEach(0..<quickActions.count, id: \.self) { idx in
-							Text(quickActions[idx].title).tag(idx)
-						}
-					}
-					Button("Add Slice to Wheel") {
-						let chosen = quickActions[newSliceActionIndex]
-						let lbl = newSliceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-						let slice = VirtualRadialSlice(label: lbl.isEmpty ? chosen.shortLabel : lbl, action: chosen.action)
-						update { $0.radialSlices.append(slice) }
-						newSliceLabel = ""
-					}
-				}
+		Section(header: Text("Manage Control")) {
+			Button("Duplicate Control") {
+				store.duplicateControl(id: controlId)
+				isPresented = false
+			}
+			Button("Delete Control") {
+				guard !item.isPositionLocked else { return }
+				store.deleteControl(id: controlId)
+				isPresented = false
+			}
+			.foregroundColor(item.isPositionLocked ? .secondary : .red)
+			.disabled(item.isPositionLocked)
+
+			if item.isPositionLocked {
+				Text("Unlock position above before deleting this control.")
+					.font(.caption)
+					.foregroundColor(.secondary)
 			}
 		}
 	}
@@ -879,92 +1802,6 @@ struct ControlPrecisionInspectorSheet: View {
 			}
 		}
 	}
-
-	private func tapActionTag(_ action: VirtualControlAction?) -> Int {
-		guard let a = action else { return 0 }
-		switch a {
-		case .mouseButton(.left): return 1
-		case .mouseButton(.right): return 2
-		case .gamepadButton(.r3): return 3
-		case .gamepadButton(.a): return 4
-		case .gamepadTrigger(.rt): return 5
-		default: return 0
-		}
-	}
-
-	private func actionForTapTag(_ tag: Int) -> VirtualControlAction? {
-		switch tag {
-		case 1: return .mouseButton(.left)
-		case 2: return .mouseButton(.right)
-		case 3: return .gamepadButton(.r3)
-		case 4: return .gamepadButton(.a)
-		case 5: return .gamepadTrigger(.rt)
-		default: return nil
-		}
-	}
-}
-
-private struct RebindActionChoice {
-	let title: String
-	let shortLabel: String
-	let action: VirtualControlAction
-
-	static func all(profiles: [VirtualGamepadProfile]) -> [RebindActionChoice] {
-		var list: [RebindActionChoice] = []
-		// Action Sets & Special Actions first
-		for p in profiles {
-			list.append(RebindActionChoice(title: "Switch → \(p.name)", shortLabel: String(p.name.prefix(7)), action: .switchProfile(profileName: p.name)))
-		}
-		for p in profiles {
-			list.append(RebindActionChoice(title: "Hold Layer → \(p.name)", shortLabel: String(p.name.prefix(7)), action: .holdProfileLayer(profileName: p.name)))
-		}
-		list.append(RebindActionChoice(title: "Cycle Next Profile", shortLabel: "NEXT", action: .cycleNextProfile))
-		list.append(RebindActionChoice(title: "Sniper Slow-Aim (45%)", shortLabel: "FOCUS", action: .sniperSens(multiplier: 0.45)))
-		list.append(RebindActionChoice(title: "Toggle Gyroscope", shortLabel: "GYRO", action: .toggleGyro))
-		list.append(RebindActionChoice(title: "Recenter Gyro", shortLabel: "ZERO", action: .recenterGyro))
-		for t in VirtualTriggerSide.allCases {
-			list.append(RebindActionChoice(title: "Trigger \(t.defaultLabel)", shortLabel: t.defaultLabel, action: .gamepadTrigger(t)))
-		}
-		for b in VirtualGamepadButton.allCases {
-			list.append(RebindActionChoice(title: "Gamepad \(b.defaultLabel)", shortLabel: b.defaultLabel, action: .gamepadButton(b)))
-		}
-		for m in VirtualMouseButton.allCases {
-			list.append(RebindActionChoice(title: "Mouse \(m.defaultLabel)", shortLabel: m.defaultLabel, action: .mouseButton(m)))
-		}
-		for k in VirtualKeyboardKeySpec.catalog {
-			list.append(RebindActionChoice(title: "Key \(k.label)", shortLabel: k.label, action: .keyboardKey(keyCode: k.keyCode, keyName: k.label)))
-		}
-		return list
-	}
-}
-
-private struct RadialQuickAction {
-	let title: String
-	let shortLabel: String
-	let action: VirtualControlAction
-
-	static let presets: [RadialQuickAction] = [
-		RadialQuickAction(title: "Gamepad START", shortLabel: "START", action: .gamepadButton(.start)),
-		RadialQuickAction(title: "Gamepad BACK", shortLabel: "BACK", action: .gamepadButton(.back)),
-		RadialQuickAction(title: "Gamepad HOME", shortLabel: "HOME", action: .gamepadButton(.guide)),
-		RadialQuickAction(title: "Gamepad L3", shortLabel: "L3", action: .gamepadButton(.l3)),
-		RadialQuickAction(title: "Gamepad R3", shortLabel: "R3", action: .gamepadButton(.r3)),
-		RadialQuickAction(title: "Gamepad LB", shortLabel: "LB", action: .gamepadButton(.lb)),
-		RadialQuickAction(title: "Gamepad RB", shortLabel: "RB", action: .gamepadButton(.rb)),
-		RadialQuickAction(title: "Key ESC", shortLabel: "ESC", action: .keyboardKey(keyCode: 41, keyName: "ESC")),
-		RadialQuickAction(title: "Key TAB", shortLabel: "TAB", action: .keyboardKey(keyCode: 43, keyName: "TAB")),
-		RadialQuickAction(title: "Key M (Map)", shortLabel: "MAP", action: .keyboardKey(keyCode: 16, keyName: "M")),
-		RadialQuickAction(title: "Key I (Inventory)", shortLabel: "INV", action: .keyboardKey(keyCode: 12, keyName: "I")),
-		RadialQuickAction(title: "Key F5 (Quick Save)", shortLabel: "SAVE", action: .keyboardKey(keyCode: 62, keyName: "F5")),
-		RadialQuickAction(title: "Key F9 (Quick Load)", shortLabel: "LOAD", action: .keyboardKey(keyCode: 66, keyName: "F9")),
-		RadialQuickAction(title: "Key 1", shortLabel: "1", action: .keyboardKey(keyCode: 30, keyName: "1")),
-		RadialQuickAction(title: "Key 2", shortLabel: "2", action: .keyboardKey(keyCode: 31, keyName: "2")),
-		RadialQuickAction(title: "Key 3", shortLabel: "3", action: .keyboardKey(keyCode: 32, keyName: "3")),
-		RadialQuickAction(title: "Key 4", shortLabel: "4", action: .keyboardKey(keyCode: 33, keyName: "4")),
-		RadialQuickAction(title: "Combo L3+R3", shortLabel: "ULT", action: .combo([.gamepadButton(.l3), .gamepadButton(.r3)])),
-		RadialQuickAction(title: "Combo LB+RB", shortLabel: "LB+RB", action: .combo([.gamepadButton(.lb), .gamepadButton(.rb)])),
-		RadialQuickAction(title: "Combo Alt+Tab", shortLabel: "ALT+TAB", action: .combo([.keyboardKey(keyCode: 226, keyName: "ALT"), .keyboardKey(keyCode: 43, keyName: "TAB")]))
-	]
 }
 
 // MARK: - Add Control Sheet
@@ -987,7 +1824,7 @@ struct AddVirtualControlSheet: View {
 			VStack(spacing: 0) {
 				Picker("Category", selection: $selectedTab) {
 					Text("Gamepad").tag(0)
-					Text("Sticks/Aim").tag(1)
+					Text("Sticks/Ring").tag(1)
 					Text("Keyboard").tag(2)
 					Text("Mouse/Combo").tag(3)
 				}
@@ -1004,15 +1841,15 @@ struct AddVirtualControlSheet: View {
 					mouseAndCombosList
 				}
 			}
-			.navigationBarTitle("Add Control", displayMode: .inline)
-			.navigationBarItems(trailing: Button("Close") { isPresented = false })
+			.navigationBarTitle(L("gp.addTitle"), displayMode: .inline)
+			.navigationBarItems(trailing: Button(L("gp.close")) { isPresented = false })
 		}
 		.navigationViewStyle(StackNavigationViewStyle())
 	}
 
 	private var gamepadButtonsList: some View {
 		List {
-			Section(header: Text("Triggers (Analog + Swipe-Lock Ready)")) {
+			Section(header: Text("Triggers (Analog + Auto/Swipe-Lock Ready)")) {
 				ForEach(VirtualTriggerSide.allCases, id: \.self) { side in
 					Button(action: {
 						let item = VirtualControlItem(
@@ -1036,6 +1873,14 @@ struct AddVirtualControlSheet: View {
 						}
 					}
 				}
+			}
+
+			Section(header: Text("Custom Shaped Buttons (v4.5)")) {
+				shapedTemplateRow("Arc Sector Button (Curved)", label: "ARC", shape: .arcSector, accent: "#5AC8FA", action: .gamepadButton(.a))
+				shapedTemplateRow("Luminous Ring Button", label: "RING", shape: .ring, accent: "#34C759", action: .gamepadButton(.a))
+				shapedTemplateRow("Hexagon Tactical Button", label: "HEX", shape: .hexagon, accent: "#FF9F0A", action: .gamepadButton(.x))
+				shapedTemplateRow("Diamond Button", label: "DIA", shape: .diamond, accent: "#7D7AFF", action: .gamepadButton(.y))
+				shapedTemplateRow("Auto-Lock Hold Button", label: "HOLD", shape: .pill, accent: "#FF453A", action: .gamepadTrigger(.rt), behavior: .autoHoldLock)
 			}
 
 			Section(header: Text("Gamepad Buttons")) {
@@ -1066,8 +1911,99 @@ struct AddVirtualControlSheet: View {
 		.listStyle(GroupedListStyle())
 	}
 
+	private func shapedTemplateRow(_ title: String, label: String, shape: VirtualButtonShape, accent: String, action: VirtualControlAction, behavior: VirtualButtonBehavior = .hold) -> some View {
+		Button(action: {
+			let item = VirtualControlItem(
+				kind: .button,
+				label: label,
+				x: 0.5,
+				y: 0.5,
+				action: action,
+				shape: shape,
+				accentHex: accent,
+				behavior: behavior
+			)
+			store.addControl(item)
+			isPresented = false
+		}) {
+			HStack {
+				Text(title)
+				Spacer()
+				Image(systemName: "plus.circle")
+			}
+		}
+	}
+
 	private var sticksAndPadsList: some View {
 		List {
+			Section(header: Text("Circular Ring Pad & Radial Wheels")) {
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .radialMenu,
+						label: "RING",
+						x: 0.5,
+						y: 0.5,
+						accentHex: "#5AC8FA",
+						radialSlices: [
+							VirtualRadialSlice(label: "Y", action: .gamepadButton(.y), accentHex: "#FFD60A"),
+							VirtualRadialSlice(label: "B", action: .gamepadButton(.b), accentHex: "#FF453A"),
+							VirtualRadialSlice(label: "A", action: .gamepadButton(.a), accentHex: "#34C759"),
+							VirtualRadialSlice(label: "X", action: .gamepadButton(.x), accentHex: "#0A84FF"),
+							VirtualRadialSlice(label: "LB", action: .gamepadButton(.lb)),
+							VirtualRadialSlice(label: "RB", action: .gamepadButton(.rb))
+						],
+						radialAlwaysOpen: true,
+						radialRadiusScale: 1.0,
+						radialCenterAction: .gamepadButton(.r3)
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text("Always-Open Circular Ring Pad").fontWeight(.semibold)
+							Text("Permanent circular ring of 2–12 buttons + center hub")
+								.font(.caption)
+								.foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .radialMenu,
+						label: "WHEEL",
+						x: 0.5,
+						y: 0.5,
+						accentHex: "#5AC8FA",
+						radialSlices: [
+							VirtualRadialSlice(label: "START", action: .gamepadButton(.start)),
+							VirtualRadialSlice(label: "BACK", action: .gamepadButton(.back)),
+							VirtualRadialSlice(label: "L3", action: .gamepadButton(.l3)),
+							VirtualRadialSlice(label: "R3", action: .gamepadButton(.r3)),
+							VirtualRadialSlice(label: "ESC", action: .keyboardKey(keyCode: 41, keyName: "ESC")),
+							VirtualRadialSlice(label: "TAB", action: .keyboardKey(keyCode: 43, keyName: "TAB"))
+						],
+						radialAlwaysOpen: false
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text("Pop-Out Radial Wheel (Steam Link Style)")
+							Text("Hold compact button & slide to trigger 6+ actions")
+								.font(.caption)
+								.foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+			}
+
 			Section(header: Text("Touch Camera / Aim Zones")) {
 				Button(action: {
 					let item = VirtualControlItem(
@@ -1077,9 +2013,9 @@ struct AddVirtualControlSheet: View {
 						y: 0.58,
 						opacity: 0.45,
 						trackpadMode: .rightStick,
-						trackpadSensitivityX: 1.5,
-						trackpadSensitivityY: 1.3,
-						trackpadDeadzoneBoost: 0.14
+						trackpadSensitivityX: 2.2,
+						trackpadSensitivityY: 1.8,
+						trackpadDeadzoneBoost: 0.16
 					)
 					store.addControl(item)
 					isPresented = false
@@ -1104,8 +2040,8 @@ struct AddVirtualControlSheet: View {
 						y: 0.58,
 						opacity: 0.45,
 						trackpadMode: .mouse,
-						trackpadSensitivityX: 1.5,
-						trackpadSensitivityY: 1.35,
+						trackpadSensitivityX: 2.0,
+						trackpadSensitivityY: 1.7,
 						trackpadTapAction: .mouseButton(.left)
 					)
 					store.addControl(item)
@@ -1115,39 +2051,6 @@ struct AddVirtualControlSheet: View {
 						VStack(alignment: .leading) {
 							Text("Mouse Look Trackpad")
 							Text("Drag to aim PC mouse, tap to Left Click")
-								.font(.caption)
-								.foregroundColor(.secondary)
-						}
-						Spacer()
-						Image(systemName: "plus.circle")
-					}
-				}
-			}
-
-			Section(header: Text("Radial Touch Wheel (Steam Link Style)")) {
-				Button(action: {
-					let item = VirtualControlItem(
-						kind: .radialMenu,
-						label: "WHEEL",
-						x: 0.5,
-						y: 0.5,
-						accentHex: "#5AC8FA",
-						radialSlices: [
-							VirtualRadialSlice(label: "START", action: .gamepadButton(.start)),
-							VirtualRadialSlice(label: "BACK", action: .gamepadButton(.back)),
-							VirtualRadialSlice(label: "L3", action: .gamepadButton(.l3)),
-							VirtualRadialSlice(label: "R3", action: .gamepadButton(.r3)),
-							VirtualRadialSlice(label: "ESC", action: .keyboardKey(keyCode: 41, keyName: "ESC")),
-							VirtualRadialSlice(label: "TAB", action: .keyboardKey(keyCode: 43, keyName: "TAB"))
-						]
-					)
-					store.addControl(item)
-					isPresented = false
-				}) {
-					HStack {
-						VStack(alignment: .leading) {
-							Text("Radial Touch Menu").fontWeight(.semibold)
-							Text("Hold & slide to trigger 6+ customizable actions")
 								.font(.caption)
 								.foregroundColor(.secondary)
 						}
@@ -1592,419 +2495,468 @@ struct AddVirtualControlSheet: View {
 	}
 }
 
-// MARK: - Profile Options, Gyro, HUD/Shake & Profiles Sheet
+// MARK: - Refurbished 4-Tab Profile Options Sheet (Style | Aim & Gyro | HUD & QoL | Profiles)
 
 struct GamepadProfileOptionsSheet: View {
 	@ObservedObject var store = VirtualGamepadStore.shared
 	@Binding var isPresented: Bool
 
+	@State private var selectedTab: Int = 0
 	@State private var newName: String = ""
 	@State private var renameText: String = ""
 	@State private var importFeedback: String? = nil
 
 	var body: some View {
 		NavigationView {
-			Form {
-				Section(header: Text("Visual Style & Feel")) {
-					Picker("Theme", selection: Binding(
-						get: { store.activeProfile.theme },
-						set: { v in var p = store.activeProfile; p.theme = v; store.activeProfile = p }
-					)) {
-						ForEach(VirtualGamepadTheme.allCases, id: \.self) { t in
-							Text(t.displayName).tag(t)
-						}
-					}
-					.pickerStyle(SegmentedPickerStyle())
-
-					VStack(alignment: .leading) {
-						HStack {
-							Text("Global Opacity")
-							Spacer()
-							Text("\(Int(round(store.activeProfile.globalOpacity * 100)))%").foregroundColor(.secondary)
-						}
-						Slider(
-							value: Binding(
-								get: { store.activeProfile.globalOpacity },
-								set: { val in var p = store.activeProfile; p.globalOpacity = val; store.activeProfile = p }
-							),
-							in: 0.20...1.0
-						)
-					}
-
-					Toggle("Haptic Vibration", isOn: Binding(
-						get: { store.activeProfile.hapticsEnabled },
-						set: { val in var p = store.activeProfile; p.hapticsEnabled = val; store.activeProfile = p }
-					))
-
-					Toggle("Snap to Grid in Editor", isOn: Binding(
-						get: { store.activeProfile.snapToGrid },
-						set: { val in var p = store.activeProfile; p.snapToGrid = val; store.activeProfile = p }
-					))
+			VStack(spacing: 0) {
+				Picker("Options Tab", selection: $selectedTab) {
+					Text(L("gp.tabStyle")).tag(0)
+					Text(L("gp.tabAimGyro")).tag(1)
+					Text(L("gp.tabHudQol")).tag(2)
+					Text(L("gp.tabProfiles")).tag(3)
 				}
+				.pickerStyle(SegmentedPickerStyle())
+				.padding(.horizontal, 14)
+				.padding(.vertical, 9)
+				.background(Color(UIColor.secondarySystemGroupedBackground))
 
-				Section(header: Text(L("gp.ghostMode"))) {
-					Toggle(L("gp.ghostMode"), isOn: Binding(
-						get: { store.activeProfile.autoFadeEnabled },
-						set: { val in var p = store.activeProfile; p.autoFadeEnabled = val; store.activeProfile = p }
-					))
-
-					if store.activeProfile.autoFadeEnabled {
-						VStack(alignment: .leading) {
-							HStack {
-								Text(L("gp.ghostDelay"))
-								Spacer()
-								Text(String(format: "%.1fs", store.activeProfile.autoFadeDelay)).foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.activeProfile.autoFadeDelay },
-									set: { val in var p = store.activeProfile; p.autoFadeDelay = val; store.activeProfile = p }
-								),
-								in: 1.5...10.0,
-								step: 0.5
-							)
-						}
-
-						VStack(alignment: .leading) {
-							HStack {
-								Text(L("gp.ghostOpacity"))
-								Spacer()
-								Text("\(Int(round(store.activeProfile.autoFadeOpacity * 100)))%").foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.activeProfile.autoFadeOpacity },
-									set: { val in var p = store.activeProfile; p.autoFadeOpacity = val; store.activeProfile = p }
-								),
-								in: 0.10...0.65
-							)
-						}
-					}
-				}
-
-				Section(header: Text("Empty Screen Touch Behavior")) {
-					Picker("Empty Space Mode", selection: Binding(
-						get: { store.activeProfile.emptyTouchMode },
-						set: { val in var p = store.activeProfile; p.emptyTouchMode = val; store.activeProfile = p }
-					)) {
-						ForEach(VirtualEmptyTouchMode.allCases, id: \.self) { m in
-							Text(m.displayName).tag(m)
-						}
-					}
-
-					if store.activeProfile.emptyTouchMode == .rightStickAim || store.activeProfile.emptyTouchMode == .directMouseLook {
-						VStack(alignment: .leading) {
-							HStack {
-								Text("Touch Aim Sensitivity X")
-								Spacer()
-								Text(String(format: "%.2fx", store.activeProfile.emptyTouchAim.sensitivityX)).foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.activeProfile.emptyTouchAim.sensitivityX },
-									set: { val in var p = store.activeProfile; p.emptyTouchAim.sensitivityX = val; store.activeProfile = p }
-								),
-								in: 0.40...8.0
-							)
-						}
-
-						VStack(alignment: .leading) {
-							HStack {
-								Text("Touch Aim Sensitivity Y")
-								Spacer()
-								Text(String(format: "%.2fx", store.activeProfile.emptyTouchAim.sensitivityY)).foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.activeProfile.emptyTouchAim.sensitivityY },
-									set: { val in var p = store.activeProfile; p.emptyTouchAim.sensitivityY = val; store.activeProfile = p }
-								),
-								in: 0.40...8.0
-							)
-						}
-
-						VStack(alignment: .leading) {
-							HStack {
-								Text("One-Euro Smoothing")
-								Spacer()
-								Text("\(Int(round(store.activeProfile.emptyTouchAim.smoothing * 100)))%").foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.activeProfile.emptyTouchAim.smoothing },
-									set: { val in var p = store.activeProfile; p.emptyTouchAim.smoothing = val; store.activeProfile = p }
-								),
-								in: 0.0...1.0
-							)
-						}
-
-						if store.activeProfile.emptyTouchMode == .rightStickAim {
-							VStack(alignment: .leading) {
-								HStack {
-									Text("Flick Acceleration")
-									Spacer()
-									Text("\(Int(round(store.activeProfile.emptyTouchAim.acceleration * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(
-									value: Binding(
-										get: { store.activeProfile.emptyTouchAim.acceleration },
-										set: { val in var p = store.activeProfile; p.emptyTouchAim.acceleration = val; store.activeProfile = p }
-									),
-									in: 0.0...1.0
-								)
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text("Game Deadzone Boost")
-									Spacer()
-									Text("\(Int(round(store.activeProfile.emptyTouchAim.stickDeadzoneBoost * 100)))%").foregroundColor(.secondary)
-								}
-								Slider(
-									value: Binding(
-										get: { store.activeProfile.emptyTouchAim.stickDeadzoneBoost },
-										set: { val in var p = store.activeProfile; p.emptyTouchAim.stickDeadzoneBoost = val; store.activeProfile = p }
-									),
-									in: 0.0...0.35
-								)
-							}
-						}
-
-						Toggle("Invert Touch Aim Y", isOn: Binding(
-							get: { store.activeProfile.emptyTouchAim.invertY },
-							set: { val in var p = store.activeProfile; p.emptyTouchAim.invertY = val; store.activeProfile = p }
-						))
-					}
-				}
-
-				Section(header: Text("Gyroscope (Aim / Steering)")) {
-					Toggle("Enable Gyroscope", isOn: Binding(
-						get: { store.activeProfile.gyro.enabled },
-						set: { val in var p = store.activeProfile; p.gyro.enabled = val; store.activeProfile = p }
-					))
-
-					if store.activeProfile.gyro.enabled {
-						HStack {
-							Text("Live Gyro Test")
-							Spacer()
-							LiveGyroMeterView(active: true)
-							Button(L("gp.recenter")) {
-								VirtualGamepadMotionManager.shared.recenterSteering()
-							}
-							.padding(.leading, 8)
-						}
-
-						Picker("Gyro Output", selection: Binding(
-							get: { store.activeProfile.gyro.target },
-							set: { val in var p = store.activeProfile; p.gyro.target = val; store.activeProfile = p }
-						)) {
-							ForEach(VirtualGyroTarget.allCases, id: \.self) { t in
-								Text(t.displayName).tag(t)
-							}
-						}
-
-						Picker("Activation", selection: Binding(
-							get: { store.activeProfile.gyro.activation },
-							set: { val in var p = store.activeProfile; p.gyro.activation = val; store.activeProfile = p }
-						)) {
-							ForEach(VirtualGyroActivation.allCases, id: \.self) { a in
-								Text(a.displayName).tag(a)
-							}
-						}
-
-						if store.activeProfile.gyro.target == .leftStickSteer {
-							VStack(alignment: .leading) {
-								HStack {
-									Text("Max Steering Angle")
-									Spacer()
-									Text("\(Int(round(store.activeProfile.gyro.maxSteerAngleDegrees)))°").foregroundColor(.secondary)
-								}
-								Slider(
-									value: Binding(
-										get: { store.activeProfile.gyro.maxSteerAngleDegrees },
-										set: { val in var p = store.activeProfile; p.gyro.maxSteerAngleDegrees = val; store.activeProfile = p }
-									),
-									in: 15.0...65.0
-								)
-							}
-						} else {
-							VStack(alignment: .leading) {
-								HStack {
-									Text("Gyro Sensitivity X")
-									Spacer()
-									Text(String(format: "%.2fx", store.activeProfile.gyro.sensitivityX)).foregroundColor(.secondary)
-								}
-								Slider(
-									value: Binding(
-										get: { store.activeProfile.gyro.sensitivityX },
-										set: { val in var p = store.activeProfile; p.gyro.sensitivityX = val; store.activeProfile = p }
-									),
-									in: 0.40...6.0
-								)
-							}
-
-							VStack(alignment: .leading) {
-								HStack {
-									Text("Gyro Sensitivity Y")
-									Spacer()
-									Text(String(format: "%.2fx", store.activeProfile.gyro.sensitivityY)).foregroundColor(.secondary)
-								}
-								Slider(
-									value: Binding(
-										get: { store.activeProfile.gyro.sensitivityY },
-										set: { val in var p = store.activeProfile; p.gyro.sensitivityY = val; store.activeProfile = p }
-									),
-									in: 0.40...6.0
-								)
-							}
-						}
-
-						VStack(alignment: .leading) {
-							HStack {
-								Text("Gyro Deadzone")
-								Spacer()
-								Text(String(format: "%.2f", store.activeProfile.gyro.deadzone)).foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.activeProfile.gyro.deadzone },
-									set: { val in var p = store.activeProfile; p.gyro.deadzone = val; store.activeProfile = p }
-								),
-								in: 0.0...0.20
-							)
-						}
-
-						Toggle("Invert Gyro X", isOn: Binding(
-							get: { store.activeProfile.gyro.invertX },
-							set: { val in var p = store.activeProfile; p.gyro.invertX = val; store.activeProfile = p }
-						))
-
-						if store.activeProfile.gyro.target != .leftStickSteer {
-							Toggle("Invert Gyro Y", isOn: Binding(
-								get: { store.activeProfile.gyro.invertY },
-								set: { val in var p = store.activeProfile; p.gyro.invertY = val; store.activeProfile = p }
-							))
-						}
-					}
-				}
-
-				Section(header: Text("HUD Buttons & Shake Gesture (Global)")) {
-					Toggle("Auto-Hide HUD When Gamepad ON", isOn: Binding(
-						get: { store.globalSettings.autoHideHUDWhenGamepadOn },
-						set: { val in store.globalSettings.autoHideHUDWhenGamepadOn = val }
-					))
-
-					Toggle("Shake Device to Toggle HUD", isOn: Binding(
-						get: { store.globalSettings.shakeToToggleHUD },
-						set: { val in store.globalSettings.shakeToToggleHUD = val }
-					))
-
-					if store.globalSettings.shakeToToggleHUD {
-						VStack(alignment: .leading) {
-							HStack {
-								Text("Shake Sensitivity")
-								Spacer()
-								Text(String(format: "%.1fx", store.globalSettings.shakeSensitivity)).foregroundColor(.secondary)
-							}
-							Slider(
-								value: Binding(
-									get: { store.globalSettings.shakeSensitivity },
-									set: { val in store.globalSettings.shakeSensitivity = val }
-								),
-								in: 0.5...1.8
-							)
-						}
-					}
-
-					Toggle("Top-Edge Swipe Shows HUD", isOn: Binding(
-						get: { store.globalSettings.topEdgeSwipeForHUD },
-						set: { val in store.globalSettings.topEdgeSwipeForHUD = val }
-					))
-
-					Toggle(L("gp.miniStats"), isOn: Binding(
-						get: { store.globalSettings.showMiniStatsBadge },
-						set: { val in store.globalSettings.showMiniStatsBadge = val }
-					))
-				}
-
-				Section(header: Text("Manage Profile: \(store.activeProfile.name)")) {
-					HStack {
-						TextField("Rename profile...", text: $renameText)
-						Button("Rename") {
-							store.renameProfile(id: store.activeProfileId, newName: renameText)
-							renameText = ""
-						}
-						.disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-					}
-
-					Button("Copy Profile JSON to Clipboard") {
-						if let json = store.exportActiveProfileJSON() {
-							UIPasteboard.general.string = json
-							importFeedback = "Copied \"\(store.activeProfile.name)\" JSON!"
-						}
-					}
-
-					Button("Import Profile JSON from Clipboard") {
-						if let clip = UIPasteboard.general.string, store.importProfileJSON(clip) {
-							importFeedback = "Imported profile from clipboard!"
-						} else {
-							importFeedback = "Clipboard does not contain valid profile JSON."
-						}
-					}
-
-					if let fb = importFeedback {
-						Text(fb).font(.caption).foregroundColor(.blue)
-					}
-
-					Button("Reset Layout to Default") {
-						store.resetCurrentProfileToDefault()
-					}
-					.foregroundColor(.orange)
-				}
-
-				Section(header: Text("Create New Profile")) {
-					TextField("Profile name (e.g. GTA V, Forza)", text: $newName)
-					Button("Duplicate Current Layout") {
-						store.createNewProfile(name: newName, copyCurrent: true)
-						newName = ""
-					}
-					Button("Create Blank Layout") {
-						store.createNewProfile(name: newName, copyCurrent: false)
-						newName = ""
-					}
-				}
-
-				Section(header: Text("Saved Profiles")) {
-					ForEach(store.profiles) { profile in
-						HStack {
-							Button(action: { store.selectProfile(profile.id) }) {
-								HStack {
-									VStack(alignment: .leading) {
-										Text(profile.name).foregroundColor(.primary)
-										Text("\(profile.theme.displayName) • \(profile.controls.count) controls\(profile.gyro.enabled ? " • Gyro" : "")")
-											.font(.caption)
-											.foregroundColor(.secondary)
-									}
-									Spacer()
-									if profile.id == store.activeProfileId {
-										Image(systemName: "checkmark").foregroundColor(.blue)
-									}
-								}
-							}
-							if store.profiles.count > 1 {
-								Button(action: { store.deleteProfile(id: profile.id) }) {
-									Image(systemName: "trash").foregroundColor(.red)
-								}
-								.buttonStyle(BorderlessButtonStyle())
-								.padding(.leading, 8)
-							}
-						}
+				Form {
+					if selectedTab == 0 {
+						styleOptionsTab
+					} else if selectedTab == 1 {
+						aimAndGyroTab
+					} else if selectedTab == 2 {
+						hudAndQolTab
+					} else {
+						profilesTab
 					}
 				}
 			}
-			.navigationBarTitle("Gamepad Options", displayMode: .inline)
-			.navigationBarItems(trailing: Button("Done") { isPresented = false })
+			.navigationBarTitle(L("gp.optionsTitle"), displayMode: .inline)
+			.navigationBarItems(trailing: Button(L("gp.done")) { isPresented = false })
 		}
 		.navigationViewStyle(StackNavigationViewStyle())
+	}
+
+	// MARK: Options Tab 0 — Style & Ghost Mode
+
+	@ViewBuilder
+	private var styleOptionsTab: some View {
+		Section(header: Text("Visual Style & Feel")) {
+			Picker("Theme", selection: Binding(
+				get: { store.activeProfile.theme },
+				set: { v in var p = store.activeProfile; p.theme = v; store.activeProfile = p }
+			)) {
+				ForEach(VirtualGamepadTheme.allCases, id: \.self) { t in
+					Text(t.displayName).tag(t)
+				}
+			}
+			.pickerStyle(SegmentedPickerStyle())
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text("Global Opacity")
+					Spacer()
+					Text("\(Int(round(store.activeProfile.globalOpacity * 100)))%").foregroundColor(.secondary)
+				}
+				Slider(
+					value: Binding(
+						get: { store.activeProfile.globalOpacity },
+						set: { val in var p = store.activeProfile; p.globalOpacity = val; store.activeProfile = p }
+					),
+					in: 0.20...1.0
+				)
+			}
+
+			Toggle("Haptic Vibration", isOn: Binding(
+				get: { store.activeProfile.hapticsEnabled },
+				set: { val in var p = store.activeProfile; p.hapticsEnabled = val; store.activeProfile = p }
+			))
+
+			Toggle("Snap to Grid in Editor", isOn: Binding(
+				get: { store.activeProfile.snapToGrid },
+				set: { val in var p = store.activeProfile; p.snapToGrid = val; store.activeProfile = p }
+			))
+		}
+
+		Section(header: Text(L("gp.ghostMode"))) {
+			Toggle(L("gp.ghostMode"), isOn: Binding(
+				get: { store.activeProfile.autoFadeEnabled },
+				set: { val in var p = store.activeProfile; p.autoFadeEnabled = val; store.activeProfile = p }
+			))
+
+			if store.activeProfile.autoFadeEnabled {
+				VStack(alignment: .leading) {
+					HStack {
+						Text(L("gp.ghostDelay"))
+						Spacer()
+						Text(String(format: "%.1fs", store.activeProfile.autoFadeDelay)).foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.autoFadeDelay },
+							set: { val in var p = store.activeProfile; p.autoFadeDelay = val; store.activeProfile = p }
+						),
+						in: 1.5...10.0,
+						step: 0.5
+					)
+				}
+
+				VStack(alignment: .leading) {
+					HStack {
+						Text(L("gp.ghostOpacity"))
+						Spacer()
+						Text("\(Int(round(store.activeProfile.autoFadeOpacity * 100)))%").foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.autoFadeOpacity },
+							set: { val in var p = store.activeProfile; p.autoFadeOpacity = val; store.activeProfile = p }
+						),
+						in: 0.10...0.65
+					)
+				}
+			}
+		}
+	}
+
+	// MARK: Options Tab 1 — Touch Aim & Gyroscope
+
+	@ViewBuilder
+	private var aimAndGyroTab: some View {
+		Section(header: Text("Empty Screen Touch Behavior")) {
+			Picker("Empty Space Mode", selection: Binding(
+				get: { store.activeProfile.emptyTouchMode },
+				set: { val in var p = store.activeProfile; p.emptyTouchMode = val; store.activeProfile = p }
+			)) {
+				ForEach(VirtualEmptyTouchMode.allCases, id: \.self) { m in
+					Text(m.displayName).tag(m)
+				}
+			}
+
+			if store.activeProfile.emptyTouchMode == .rightStickAim || store.activeProfile.emptyTouchMode == .directMouseLook {
+				VStack(alignment: .leading) {
+					HStack {
+						Text("Touch Aim Sensitivity X")
+						Spacer()
+						Text(String(format: "%.2fx", store.activeProfile.emptyTouchAim.sensitivityX)).foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.emptyTouchAim.sensitivityX },
+							set: { val in var p = store.activeProfile; p.emptyTouchAim.sensitivityX = val; store.activeProfile = p }
+						),
+						in: 0.40...8.0
+					)
+				}
+
+				VStack(alignment: .leading) {
+					HStack {
+						Text("Touch Aim Sensitivity Y")
+						Spacer()
+						Text(String(format: "%.2fx", store.activeProfile.emptyTouchAim.sensitivityY)).foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.emptyTouchAim.sensitivityY },
+							set: { val in var p = store.activeProfile; p.emptyTouchAim.sensitivityY = val; store.activeProfile = p }
+						),
+						in: 0.40...8.0
+					)
+				}
+
+				VStack(alignment: .leading) {
+					HStack {
+						Text("One-Euro Smoothing")
+						Spacer()
+						Text("\(Int(round(store.activeProfile.emptyTouchAim.smoothing * 100)))%").foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.emptyTouchAim.smoothing },
+							set: { val in var p = store.activeProfile; p.emptyTouchAim.smoothing = val; store.activeProfile = p }
+						),
+						in: 0.0...1.0
+					)
+				}
+
+				if store.activeProfile.emptyTouchMode == .rightStickAim {
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Flick Acceleration")
+							Spacer()
+							Text("\(Int(round(store.activeProfile.emptyTouchAim.acceleration * 100)))%").foregroundColor(.secondary)
+						}
+						Slider(
+							value: Binding(
+								get: { store.activeProfile.emptyTouchAim.acceleration },
+								set: { val in var p = store.activeProfile; p.emptyTouchAim.acceleration = val; store.activeProfile = p }
+							),
+							in: 0.0...1.0
+						)
+					}
+
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Game Deadzone Boost")
+							Spacer()
+							Text("\(Int(round(store.activeProfile.emptyTouchAim.stickDeadzoneBoost * 100)))%").foregroundColor(.secondary)
+						}
+						Slider(
+							value: Binding(
+								get: { store.activeProfile.emptyTouchAim.stickDeadzoneBoost },
+								set: { val in var p = store.activeProfile; p.emptyTouchAim.stickDeadzoneBoost = val; store.activeProfile = p }
+							),
+							in: 0.0...0.35
+						)
+					}
+				}
+
+				Toggle("Invert Touch Aim Y", isOn: Binding(
+					get: { store.activeProfile.emptyTouchAim.invertY },
+					set: { val in var p = store.activeProfile; p.emptyTouchAim.invertY = val; store.activeProfile = p }
+				))
+			}
+		}
+
+		Section(header: Text("Gyroscope (Aim / Steering)")) {
+			Toggle("Enable Gyroscope", isOn: Binding(
+				get: { store.activeProfile.gyro.enabled },
+				set: { val in var p = store.activeProfile; p.gyro.enabled = val; store.activeProfile = p }
+			))
+
+			if store.activeProfile.gyro.enabled {
+				HStack {
+					Text("Live Gyro Test")
+					Spacer()
+					LiveGyroMeterView(active: true)
+					Button(L("gp.recenter")) {
+						VirtualGamepadMotionManager.shared.recenterSteering()
+					}
+					.padding(.leading, 8)
+				}
+
+				Picker("Gyro Output", selection: Binding(
+					get: { store.activeProfile.gyro.target },
+					set: { val in var p = store.activeProfile; p.gyro.target = val; store.activeProfile = p }
+				)) {
+					ForEach(VirtualGyroTarget.allCases, id: \.self) { t in
+						Text(t.displayName).tag(t)
+					}
+				}
+
+				Picker("Activation", selection: Binding(
+					get: { store.activeProfile.gyro.activation },
+					set: { val in var p = store.activeProfile; p.gyro.activation = val; store.activeProfile = p }
+				)) {
+					ForEach(VirtualGyroActivation.allCases, id: \.self) { a in
+						Text(a.displayName).tag(a)
+					}
+				}
+
+				if store.activeProfile.gyro.target == .leftStickSteer {
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Max Steering Angle")
+							Spacer()
+							Text("\(Int(round(store.activeProfile.gyro.maxSteerAngleDegrees)))°").foregroundColor(.secondary)
+						}
+						Slider(
+							value: Binding(
+								get: { store.activeProfile.gyro.maxSteerAngleDegrees },
+								set: { val in var p = store.activeProfile; p.gyro.maxSteerAngleDegrees = val; store.activeProfile = p }
+							),
+							in: 15.0...65.0
+						)
+					}
+				} else {
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Gyro Sensitivity X")
+							Spacer()
+							Text(String(format: "%.2fx", store.activeProfile.gyro.sensitivityX)).foregroundColor(.secondary)
+						}
+						Slider(
+							value: Binding(
+								get: { store.activeProfile.gyro.sensitivityX },
+								set: { val in var p = store.activeProfile; p.gyro.sensitivityX = val; store.activeProfile = p }
+							),
+							in: 0.40...6.0
+						)
+					}
+
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Gyro Sensitivity Y")
+							Spacer()
+							Text(String(format: "%.2fx", store.activeProfile.gyro.sensitivityY)).foregroundColor(.secondary)
+						}
+						Slider(
+							value: Binding(
+								get: { store.activeProfile.gyro.sensitivityY },
+								set: { val in var p = store.activeProfile; p.gyro.sensitivityY = val; store.activeProfile = p }
+							),
+							in: 0.40...6.0
+						)
+					}
+				}
+
+				VStack(alignment: .leading) {
+					HStack {
+						Text("Gyro Deadzone")
+						Spacer()
+						Text(String(format: "%.2f", store.activeProfile.gyro.deadzone)).foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.gyro.deadzone },
+							set: { val in var p = store.activeProfile; p.gyro.deadzone = val; store.activeProfile = p }
+						),
+						in: 0.0...0.20
+					)
+				}
+
+				Toggle("Invert Gyro X", isOn: Binding(
+					get: { store.activeProfile.gyro.invertX },
+					set: { val in var p = store.activeProfile; p.gyro.invertX = val; store.activeProfile = p }
+				))
+
+				if store.activeProfile.gyro.target != .leftStickSteer {
+					Toggle("Invert Gyro Y", isOn: Binding(
+						get: { store.activeProfile.gyro.invertY },
+						set: { val in var p = store.activeProfile; p.gyro.invertY = val; store.activeProfile = p }
+					))
+				}
+			}
+		}
+	}
+
+	// MARK: Options Tab 2 — HUD, Shake & QoL
+
+	@ViewBuilder
+	private var hudAndQolTab: some View {
+		Section(header: Text("HUD Visibility & Gestures (Global)")) {
+			Toggle("Auto-Hide HUD When Gamepad ON", isOn: Binding(
+				get: { store.globalSettings.autoHideHUDWhenGamepadOn },
+				set: { val in store.globalSettings.autoHideHUDWhenGamepadOn = val }
+			))
+
+			Toggle("Shake Device to Toggle HUD", isOn: Binding(
+				get: { store.globalSettings.shakeToToggleHUD },
+				set: { val in store.globalSettings.shakeToToggleHUD = val }
+			))
+
+			if store.globalSettings.shakeToToggleHUD {
+				VStack(alignment: .leading) {
+					HStack {
+						Text("Shake Sensitivity")
+						Spacer()
+						Text(String(format: "%.1fx", store.globalSettings.shakeSensitivity)).foregroundColor(.secondary)
+					}
+					Slider(
+						value: Binding(
+							get: { store.globalSettings.shakeSensitivity },
+							set: { val in store.globalSettings.shakeSensitivity = val }
+						),
+						in: 0.5...1.8
+					)
+				}
+			}
+
+			Toggle("Top-Edge Swipe Shows HUD", isOn: Binding(
+				get: { store.globalSettings.topEdgeSwipeForHUD },
+				set: { val in store.globalSettings.topEdgeSwipeForHUD = val }
+			))
+		}
+
+		Section(header: Text("Gaming Telemetry")) {
+			Toggle(L("gp.miniStats"), isOn: Binding(
+				get: { store.globalSettings.showMiniStatsBadge },
+				set: { val in store.globalSettings.showMiniStatsBadge = val }
+			))
+			Text("Drag the mini Ping • FPS • Battery badge anywhere on screen during gameplay.")
+				.font(.caption)
+				.foregroundColor(.secondary)
+		}
+	}
+
+	// MARK: Options Tab 3 — Profiles
+
+	@ViewBuilder
+	private var profilesTab: some View {
+		Section(header: Text("Saved Profiles")) {
+			ForEach(store.profiles) { profile in
+				HStack {
+					Button(action: { store.selectProfile(profile.id) }) {
+						HStack {
+							VStack(alignment: .leading) {
+								Text(profile.name).foregroundColor(.primary)
+								Text("\(profile.theme.displayName) • \(profile.controls.count) controls\(profile.gyro.enabled ? " • Gyro" : "")")
+									.font(.caption)
+									.foregroundColor(.secondary)
+							}
+							Spacer()
+							if profile.id == store.activeProfileId {
+								Image(systemName: "checkmark").foregroundColor(.blue)
+							}
+						}
+					}
+					if store.profiles.count > 1 {
+						Button(action: { store.deleteProfile(id: profile.id) }) {
+							Image(systemName: "trash").foregroundColor(.red)
+						}
+						.buttonStyle(BorderlessButtonStyle())
+						.padding(.leading, 8)
+					}
+				}
+			}
+		}
+
+		Section(header: Text("Active Profile: \(store.activeProfile.name)")) {
+			HStack {
+				TextField("Rename profile...", text: $renameText)
+				Button("Rename") {
+					store.renameProfile(id: store.activeProfileId, newName: renameText)
+					renameText = ""
+				}
+				.disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+			}
+
+			Button("Copy Profile JSON to Clipboard") {
+				if let json = store.exportActiveProfileJSON() {
+					UIPasteboard.general.string = json
+					importFeedback = "Copied \"\(store.activeProfile.name)\" JSON!"
+				}
+			}
+
+			Button("Import Profile JSON from Clipboard") {
+				if let clip = UIPasteboard.general.string, store.importProfileJSON(clip) {
+					importFeedback = "Imported profile from clipboard!"
+				} else {
+					importFeedback = "Clipboard does not contain valid profile JSON."
+				}
+			}
+
+			if let fb = importFeedback {
+				Text(fb).font(.caption).foregroundColor(.blue)
+			}
+
+			Button("Reset Layout to Default") {
+				store.resetCurrentProfileToDefault()
+			}
+			.foregroundColor(.orange)
+		}
+
+		Section(header: Text("Create New Profile")) {
+			TextField("Profile name (e.g. GTA V, Forza)", text: $newName)
+			Button("Duplicate Current Layout") {
+				store.createNewProfile(name: newName, copyCurrent: true)
+				newName = ""
+			}
+			Button("Create Blank Layout") {
+				store.createNewProfile(name: newName, copyCurrent: false)
+				newName = ""
+			}
+		}
 	}
 }

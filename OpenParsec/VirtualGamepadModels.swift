@@ -51,12 +51,14 @@ enum VirtualButtonBehavior: String, Codable, CaseIterable, Hashable {
 	case hold
 	case toggle
 	case swipeLock
+	case autoHoldLock
 
 	var displayName: String {
 		switch self {
 		case .hold: return "Hold"
 		case .toggle: return "Toggle"
 		case .swipeLock: return "Swipe-Lock"
+		case .autoHoldLock: return "Auto-Lock"
 		}
 	}
 }
@@ -356,6 +358,10 @@ enum VirtualButtonShape: String, Codable, CaseIterable, Hashable {
 	case pill
 	case roundedRect
 	case pedal
+	case diamond
+	case hexagon
+	case arcSector
+	case ring
 
 	var displayName: String {
 		switch self {
@@ -363,6 +369,10 @@ enum VirtualButtonShape: String, Codable, CaseIterable, Hashable {
 		case .pill: return "Pill"
 		case .roundedRect: return "Box"
 		case .pedal: return "Pedal"
+		case .diamond: return "Diamond"
+		case .hexagon: return "Hexagon"
+		case .arcSector: return "Arc"
+		case .ring: return "Ring"
 		}
 	}
 }
@@ -379,6 +389,7 @@ struct VirtualControlStyle: Equatable {
 	var borderWidth: Double
 	var cornerRadiusOverride: Double?
 	var fontSizeScale: Double
+	var rotationDegrees: Double
 }
 
 // MARK: - Gyro & Touch Aim Config
@@ -421,7 +432,7 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	var shape: VirtualButtonShape = .circle
 	var accentHex: String? = nil
 
-	// Deep per-button visual customization (v4)
+	// Deep per-button visual customization (v4 / v4.5)
 	var sfSymbol: String? = nil
 	var fillHex: String? = nil
 	var borderHex: String? = nil
@@ -429,6 +440,8 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	var borderWidth: Double = 1.9
 	var cornerRadiusOverride: Double? = nil
 	var fontSizeScale: Double = 1.0
+	var rotationDegrees: Double = 0.0
+	var isPositionLocked: Bool = false
 
 	// Multi-action Steam Input bindings (v4)
 	var longPressAction: VirtualControlAction? = nil
@@ -437,6 +450,7 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 
 	// Button behavior options
 	var behavior: VirtualButtonBehavior = .hold
+	var autoLockSeconds: Double = 1.2
 	var analogTriggerSlide: Bool = false
 	var turboEnabled: Bool = false
 	var turboHz: Double = 10.0
@@ -464,8 +478,11 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	var trackpadInvertY: Bool = false
 	var trackpadTapAction: VirtualControlAction? = nil
 
-	// Radial Menu slices
+	// Radial Menu / Circular Ring Pad options
 	var radialSlices: [VirtualRadialSlice] = []
+	var radialAlwaysOpen: Bool = false
+	var radialRadiusScale: Double = 1.0
+	var radialCenterAction: VirtualControlAction? = nil
 
 	var isToggle: Bool {
 		get { behavior == .toggle }
@@ -486,7 +503,8 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 			textHex: textHex,
 			borderWidth: borderWidth,
 			cornerRadiusOverride: cornerRadiusOverride,
-			fontSizeScale: fontSizeScale
+			fontSizeScale: fontSizeScale,
+			rotationDegrees: rotationDegrees
 		)
 	}
 
@@ -500,6 +518,7 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 		borderWidth = s.borderWidth
 		cornerRadiusOverride = s.cornerRadiusOverride
 		fontSizeScale = s.fontSizeScale
+		rotationDegrees = s.rotationDegrees
 	}
 
 	var baseSize: CGSize {
@@ -510,6 +529,10 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 			case .pill: return CGSize(width: 76, height: 38)
 			case .roundedRect: return CGSize(width: 60, height: 46)
 			case .pedal: return CGSize(width: 64, height: 112)
+			case .diamond: return CGSize(width: 58, height: 58)
+			case .hexagon: return CGSize(width: 58, height: 54)
+			case .arcSector: return CGSize(width: 82, height: 48)
+			case .ring: return CGSize(width: 62, height: 62)
 			}
 		case .thumbstick:
 			return CGSize(width: 126, height: 126)
@@ -518,6 +541,10 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 		case .trackpad:
 			return CGSize(width: 210, height: 165)
 		case .radialMenu:
+			if radialAlwaysOpen {
+				let d = CGFloat(156.0 * max(0.6, min(1.8, radialRadiusScale)))
+				return CGSize(width: d, height: d)
+			}
 			return CGSize(width: 56, height: 56)
 		}
 	}
@@ -683,6 +710,7 @@ struct VirtualKeyboardKeySpec: Identifiable, Hashable {
 enum VirtualGamepadPresets {
 	static func makeAllDefaults() -> [VirtualGamepadProfile] {
 		return [
+			gtaCompleteAllButtonsProfile(),
 			gta6OnFootProfile(),
 			gta6DrivingProfile(),
 			xboxProGlassProfile(),
@@ -691,6 +719,46 @@ enum VirtualGamepadPresets {
 			shooterWASDProfile(),
 			rpgStrategyWheelProfile()
 		]
+	}
+
+	// Preset 1: GTA Complete — EVERY single controller button directly on screen + Touch Aim + Action Sets + Focus + Gyro!
+	static func gtaCompleteAllButtonsProfile() -> VirtualGamepadProfile {
+		VirtualGamepadProfile(
+			name: "GTA Complete (All Buttons)",
+			theme: .glassPro,
+			globalOpacity: 0.80,
+			hapticsEnabled: true,
+			emptyTouchMode: .rightStickAim,
+			emptyTouchAim: VirtualTouchAimConfig(sensitivityX: 2.5, sensitivityY: 2.0, smoothing: 0.34, acceleration: 0.32, stickDeadzoneBoost: 0.18),
+			gyro: VirtualGyroConfig(enabled: false, target: .rightStick, activation: .always, sensitivityX: 1.8, sensitivityY: 1.5),
+			snapToGrid: true,
+			controls: [
+				// Top Row (all inside Safe Area): LT, LB, BACK, HOME, START, DRIVE, RB, RT
+				VirtualControlItem(kind: .button, label: "LT", x: 0.11, y: 0.15, scale: 1.04, action: .gamepadTrigger(.lt), shape: .pill, accentHex: "#FF9F0A", behavior: .swipeLock, analogTriggerSlide: true),
+				VirtualControlItem(kind: .button, label: "LB", x: 0.22, y: 0.15, scale: 0.94, action: .gamepadButton(.lb), shape: .pill),
+				VirtualControlItem(kind: .button, label: "BACK", x: 0.36, y: 0.13, scale: 0.76, action: .gamepadButton(.back), shape: .pill),
+				VirtualControlItem(kind: .button, label: "HOME", x: 0.44, y: 0.13, scale: 0.72, action: .gamepadButton(.guide), shape: .circle, accentHex: "#7D7AFF"),
+				VirtualControlItem(kind: .button, label: "START", x: 0.52, y: 0.13, scale: 0.76, action: .gamepadButton(.start), shape: .pill),
+				VirtualControlItem(kind: .button, label: "DRIVE", x: 0.62, y: 0.13, scale: 0.80, action: .switchProfile(profileName: "GTA 6: Driving"), shape: .pill, accentHex: "#34C759", sfSymbol: "car.fill"),
+				VirtualControlItem(kind: .button, label: "RB", x: 0.78, y: 0.15, scale: 0.94, action: .gamepadButton(.rb), shape: .pill),
+				VirtualControlItem(kind: .button, label: "RT", x: 0.89, y: 0.15, scale: 1.04, action: .gamepadTrigger(.rt), shape: .pill, accentHex: "#FF453A", behavior: .swipeLock, analogTriggerSlide: true),
+
+				// Left Side: D-Pad (Phone/Radio/Switch), Left Stick (Auto-Sprint), L3, Gyro Toggle
+				VirtualControlItem(kind: .dpad(.gamepad), label: "DPAD", x: 0.13, y: 0.41, scale: 0.82),
+				VirtualControlItem(kind: .thumbstick(.leftStick), label: "L", x: 0.15, y: 0.74, scale: 1.04, floatingStick: true, autoSprintEnabled: true, autoSprintThreshold: 0.92),
+				VirtualControlItem(kind: .button, label: "L3", x: 0.27, y: 0.86, scale: 0.78, action: .gamepadButton(.l3), shape: .circle),
+				VirtualControlItem(kind: .button, label: "GYRO", x: 0.26, y: 0.34, scale: 0.78, action: .toggleGyro, shape: .pill, accentHex: "#5AC8FA", sfSymbol: "gyroscope", longPressAction: .recenterGyro, longPressDelay: 0.35),
+
+				// Right Side: Full Face Buttons (Y/X/B/A), Right Stick, R3, Focus Slow-Aim
+				VirtualControlItem(kind: .button, label: "Y", x: 0.85, y: 0.35, scale: 0.94, action: .gamepadButton(.y), shape: .circle, accentHex: "#FFD60A", longPressAction: .switchProfile(profileName: "GTA 6: Driving"), longPressDelay: 0.40),
+				VirtualControlItem(kind: .button, label: "X", x: 0.78, y: 0.47, scale: 0.94, action: .gamepadButton(.x), shape: .circle, accentHex: "#0A84FF"),
+				VirtualControlItem(kind: .button, label: "B", x: 0.92, y: 0.47, scale: 0.94, action: .gamepadButton(.b), shape: .circle, accentHex: "#FF453A"),
+				VirtualControlItem(kind: .button, label: "A", x: 0.85, y: 0.59, scale: 0.98, action: .gamepadButton(.a), shape: .circle, accentHex: "#34C759"),
+				VirtualControlItem(kind: .thumbstick(.rightStick), label: "R", x: 0.76, y: 0.79, scale: 0.92, floatingStick: true, stickCurve: .precision),
+				VirtualControlItem(kind: .button, label: "R3", x: 0.64, y: 0.86, scale: 0.78, action: .gamepadButton(.r3), shape: .circle),
+				VirtualControlItem(kind: .button, label: "FOCUS", x: 0.69, y: 0.35, scale: 0.78, action: .sniperSens(multiplier: 0.45), shape: .ring, accentHex: "#5AC8FA", sfSymbol: "scope")
+			]
+		)
 	}
 
 	// Preset 1: GTA 6 On-Foot (clean Glass Pro layout, linked 1-tap switch to GTA 6: Driving!)
@@ -909,9 +977,9 @@ enum VirtualGamepadPresets {
 				VirtualControlItem(
 					kind: .radialMenu,
 					label: "MENU",
-					x: 0.89,
-					y: 0.25,
-					scale: 0.96,
+					x: 0.85,
+					y: 0.30,
+					scale: 0.92,
 					accentHex: "#5AC8FA",
 					radialSlices: [
 						VirtualRadialSlice(label: "SAVE", action: .keyboardKey(keyCode: 62, keyName: "F5"), accentHex: "#34C759"),
@@ -920,7 +988,9 @@ enum VirtualGamepadPresets {
 						VirtualRadialSlice(label: "MAP", action: .keyboardKey(keyCode: 16, keyName: "M")),
 						VirtualRadialSlice(label: "TAB", action: .keyboardKey(keyCode: 43, keyName: "TAB")),
 						VirtualRadialSlice(label: "ESC", action: .keyboardKey(keyCode: 41, keyName: "ESC"), accentHex: "#FF453A")
-					]
+					],
+					radialAlwaysOpen: true,
+					radialRadiusScale: 0.95
 				)
 			]
 		)
@@ -932,8 +1002,8 @@ enum VirtualGamepadPresets {
 final class VirtualGamepadStore: ObservableObject {
 	static let shared = VirtualGamepadStore()
 
-	private let profilesKey = "virtualGamepad.profiles.v4"
-	private let activeIdKey = "virtualGamepad.activeProfileId.v4"
+	private let profilesKey = "virtualGamepad.profiles.v4_5"
+	private let activeIdKey = "virtualGamepad.activeProfileId.v4_5"
 	private let enabledKey = "virtualGamepad.enabled.v1"
 	private let globalSettingsKey = "virtualGamepad.globalSettings.v4"
 
@@ -1104,9 +1174,10 @@ final class VirtualGamepadStore: ObservableObject {
 	}
 
 	func mirrorControlX(id: UUID) {
-		pushUndoSnapshot()
 		var p = activeProfile
 		if let idx = p.controls.firstIndex(where: { $0.id == id }) {
+			guard !p.controls[idx].isPositionLocked else { return }
+			pushUndoSnapshot()
 			p.controls[idx].x = max(0.04, min(0.96, 1.0 - p.controls[idx].x))
 			activeProfile = p
 		}
@@ -1156,8 +1227,28 @@ final class VirtualGamepadStore: ObservableObject {
 	func moveControl(id: UUID, x: Double, y: Double) {
 		var profile = activeProfile
 		if let idx = profile.controls.firstIndex(where: { $0.id == id }) {
+			guard !profile.controls[idx].isPositionLocked else { return }
 			profile.controls[idx].x = max(0.04, min(0.96, x))
 			profile.controls[idx].y = max(0.06, min(0.94, y))
+			activeProfile = profile
+		}
+	}
+
+	func nudgeControl(id: UUID, dx: Double, dy: Double) {
+		var profile = activeProfile
+		if let idx = profile.controls.firstIndex(where: { $0.id == id }) {
+			guard !profile.controls[idx].isPositionLocked else { return }
+			pushUndoSnapshot()
+			profile.controls[idx].x = max(0.04, min(0.96, profile.controls[idx].x + dx))
+			profile.controls[idx].y = max(0.06, min(0.94, profile.controls[idx].y + dy))
+			activeProfile = profile
+		}
+	}
+
+	func togglePositionLock(id: UUID) {
+		var profile = activeProfile
+		if let idx = profile.controls.firstIndex(where: { $0.id == id }) {
+			profile.controls[idx].isPositionLocked.toggle()
 			activeProfile = profile
 		}
 	}
@@ -1165,6 +1256,7 @@ final class VirtualGamepadStore: ObservableObject {
 	func resizeControl(id: UUID, widthScale: Double, heightScale: Double) {
 		var profile = activeProfile
 		if let idx = profile.controls.firstIndex(where: { $0.id == id }) {
+			guard !profile.controls[idx].isPositionLocked else { return }
 			profile.controls[idx].widthScale = max(0.45, min(2.8, widthScale))
 			profile.controls[idx].heightScale = max(0.45, min(2.8, heightScale))
 			activeProfile = profile
@@ -1172,6 +1264,7 @@ final class VirtualGamepadStore: ObservableObject {
 	}
 
 	func deleteControl(id: UUID) {
+		guard let item = activeProfile.controls.first(where: { $0.id == id }), !item.isPositionLocked else { return }
 		pushUndoSnapshot()
 		var profile = activeProfile
 		profile.controls.removeAll { $0.id == id }
