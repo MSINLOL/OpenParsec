@@ -43,12 +43,6 @@ struct ParsecStatusBar: View {
 
 	var body: some View {
 		// Overlay elements
-		// Always publish live telemetry for Mini Gaming Stats Badge (even when big status bar is hidden)
-		StreamTelemetry.shared.networkMs = Double(pcs.`self`.metrics.0.networkLatency)
-		StreamTelemetry.shared.drawFps = Int(round(CParsec.drawRate))
-		StreamTelemetry.shared.bitrateMbps = Double(pcs.`self`.metrics.0.bitrate)
-		StreamTelemetry.shared.isConnected = true
-
 		if showMenu || SettingsHandler.alwaysShowStatus {
 			VStack {
 				Text(metricInfo)
