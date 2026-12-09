@@ -23,6 +23,9 @@ final class VirtualGamepadOverlayView: UIView {
 		var didMoveTrackpad: Bool = false
 		var analogValue: Double = 1.0
 		var didSwipeLockThisTouch: Bool = false
+		var didFireLongPress: Bool = false
+		var isHoldLayerTouch: Bool = false
+		var isSniperTouch: Bool = false
 		var radialSelectedIndex: Int? = nil
 		var radialCenter: CGPoint = .zero
 	}
@@ -31,12 +34,26 @@ final class VirtualGamepadOverlayView: UIView {
 		case up, down, left, right
 	}
 
+	private enum EditInteractionMode {
+		case none
+		case dragging(controlId: UUID, offset: CGPoint)
+		case resizing(controlId: UUID, startPoint: CGPoint, startW: Double, startH: Double, lockAspect: Bool)
+	}
+
 	private let store = VirtualGamepadStore.shared
 	private let motion = VirtualGamepadMotionManager.shared
 	private var cancellables = Set<AnyCancellable>()
 
 	private var activeTouches: [ObjectIdentifier: ActiveTouchState] = [:]
 	private var lockedControlIds: Set<UUID> = []
+
+	// Multi-action timers (Long-Press & Double-Tap) + Timed Macros
+	private var longPressWorkItems: [ObjectIdentifier: DispatchWorkItem] = [:]
+	private var lastTapTimeByControl: [UUID: CFTimeInterval] = [:]
+	private var macroWorkItems: [DispatchWorkItem] = []
+
+	// Hold-layer touch tracking (survives activeProfileId swap!)
+	private var activeHoldLayerTouchId: ObjectIdentifier? = nil
 
 	// Track live pressed state for guaranteed zero-stuck release
 	private var pressedGamepadButtons: Set<UInt32> = []
@@ -53,10 +70,15 @@ final class VirtualGamepadOverlayView: UIView {
 	private var turboTimers: [UUID: Timer] = [:]
 	private var turboTogglePhase: [UUID: Bool] = [:]
 
-	// Edit mode drag state
-	private var draggingControlId: UUID?
-	private var draggingTouchId: ObjectIdentifier?
-	private var dragOffset: CGPoint = .zero
+	// Pro Editor state (drag, direct corner resize, Figma magnetic snap guides)
+	private var editMode: EditInteractionMode = .none
+	private var editTouchId: ObjectIdentifier? = nil
+	private var activeSnapGuideX: CGFloat? = nil
+	private var activeSnapGuideY: CGFloat? = nil
+
+	// Ghost Mode (Auto-Fade when idle)
+	private var ghostIdleTimer: Timer?
+	private var isGhostFaded: Bool = false
 
 	// Haptics
 	private let impactLight = UIImpactFeedbackGenerator(style: .light)
@@ -81,6 +103,8 @@ final class VirtualGamepadOverlayView: UIView {
 	deinit {
 		cameraEngine.end()
 		stopAllTurboTimers()
+		cancelAllMacros()
+		ghostIdleTimer?.invalidate()
 	}
 
 	private func commonInit() {
@@ -96,6 +120,7 @@ final class VirtualGamepadOverlayView: UIView {
 				guard let self = self else { return }
 				if !visible { self.releaseAllInputs() }
 				self.isHidden = !visible
+				self.wakeGhostOverlayAndSchedule()
 				self.setNeedsDisplay()
 			}
 			.store(in: &cancellables)
@@ -105,8 +130,11 @@ final class VirtualGamepadOverlayView: UIView {
 			.sink { [weak self] editing in
 				guard let self = self else { return }
 				if editing { self.releaseAllInputs() }
-				self.draggingControlId = nil
-				self.draggingTouchId = nil
+				self.editMode = .none
+				self.editTouchId = nil
+				self.activeSnapGuideX = nil
+				self.activeSnapGuideY = nil
+				self.wakeGhostOverlayAndSchedule()
 				self.setNeedsDisplay()
 			}
 			.store(in: &cancellables)
@@ -114,6 +142,7 @@ final class VirtualGamepadOverlayView: UIView {
 		store.$profiles
 			.receive(on: DispatchQueue.main)
 			.sink { [weak self] _ in
+				self?.wakeGhostOverlayAndSchedule()
 				self?.setNeedsDisplay()
 			}
 			.store(in: &cancellables)
@@ -121,8 +150,13 @@ final class VirtualGamepadOverlayView: UIView {
 		store.$activeProfileId
 			.receive(on: DispatchQueue.main)
 			.sink { [weak self] _ in
-				self?.releaseAllInputs()
-				self?.setNeedsDisplay()
+				guard let self = self else { return }
+				// Keep Hold-Layer touch alive if this change was triggered by a Hold-Layer button!
+				if self.activeHoldLayerTouchId == nil {
+					self.releaseAllInputs()
+				}
+				self.wakeGhostOverlayAndSchedule()
+				self.setNeedsDisplay()
 			}
 			.store(in: &cancellables)
 
@@ -136,7 +170,35 @@ final class VirtualGamepadOverlayView: UIView {
 		isHidden = !store.isVisible
 	}
 
-	// MARK: - Hit Testing
+	// MARK: - Ghost Mode (Auto-Fade)
+
+	private func wakeGhostOverlayAndSchedule() {
+		ghostIdleTimer?.invalidate()
+		ghostIdleTimer = nil
+
+		if isGhostFaded || alpha < 0.99 {
+			isGhostFaded = false
+			UIView.animate(withDuration: 0.14) {
+				self.alpha = 1.0
+			}
+		}
+
+		let profile = store.activeProfile
+		guard store.isVisible, !store.isEditing, profile.autoFadeEnabled, activeTouches.isEmpty else { return }
+
+		let delay = max(1.0, min(12.0, profile.autoFadeDelay))
+		ghostIdleTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+			guard let self = self else { return }
+			guard self.store.isVisible, !self.store.isEditing, self.store.activeProfile.autoFadeEnabled, self.activeTouches.isEmpty else { return }
+			self.isGhostFaded = true
+			let targetAlpha = CGFloat(max(0.10, min(0.75, self.store.activeProfile.autoFadeOpacity)))
+			UIView.animate(withDuration: 0.45) {
+				self.alpha = targetAlpha
+			}
+		}
+	}
+
+	// MARK: - Hit Testing & Editor Resize Handle
 
 	override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
 		guard store.isVisible, !isHidden else { return false }
@@ -152,11 +214,25 @@ final class VirtualGamepadOverlayView: UIView {
 	func shouldCaptureTouch(_ touch: UITouch) -> Bool {
 		guard store.isVisible, !isHidden else { return false }
 		let tid = ObjectIdentifier(touch)
-		if activeTouches[tid] != nil || draggingTouchId == tid {
+		if activeTouches[tid] != nil || editTouchId == tid || activeHoldLayerTouchId == tid {
 			return true
 		}
 		let pt = touch.location(in: self)
 		return point(inside: pt, with: nil)
+	}
+
+	private func resizeHandleCenter(for item: VirtualControlItem) -> CGPoint {
+		let f = item.frame(in: bounds).insetBy(dx: -5, dy: -5)
+		return CGPoint(x: f.maxX, y: f.maxY)
+	}
+
+	private func hitResizeHandle(at point: CGPoint) -> VirtualControlItem? {
+		guard store.isEditing, let sel = store.selectedControl else { return nil }
+		let handleCenter = resizeHandleCenter(for: sel)
+		if hypot(point.x - handleCenter.x, point.y - handleCenter.y) <= 22 {
+			return sel
+		}
+		return nil
 	}
 
 	private func hitControl(at point: CGPoint) -> VirtualControlItem? {
@@ -182,23 +258,43 @@ final class VirtualGamepadOverlayView: UIView {
 
 	override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
 		guard store.isVisible else { return }
+		wakeGhostOverlayAndSchedule()
 
 		if store.isEditing {
 			guard let touch = touches.first else { return }
 			let pt = touch.location(in: self)
+			let tid = ObjectIdentifier(touch)
+
+			// 1. Check direct corner Resize Handle on selected control first!
+			if let sel = hitResizeHandle(at: pt) {
+				store.pushUndoSnapshot()
+				let lockAspect: Bool
+				switch sel.kind {
+				case .thumbstick, .dpad, .radialMenu: lockAspect = true
+				case .button: lockAspect = (sel.shape == .circle)
+				case .trackpad: lockAspect = false
+				}
+				editTouchId = tid
+				editMode = .resizing(controlId: sel.id, startPoint: pt, startW: sel.widthScale, startH: sel.heightScale, lockAspect: lockAspect)
+				if store.activeProfile.hapticsEnabled { impactLight.impactOccurred() }
+				setNeedsDisplay()
+				return
+			}
+
+			// 2. Otherwise select & start dragging control
 			if let item = hitControl(at: pt) {
+				store.pushUndoSnapshot()
 				store.selectedControlId = item.id
-				draggingControlId = item.id
-				draggingTouchId = ObjectIdentifier(touch)
+				editTouchId = tid
 				let center = CGPoint(x: CGFloat(item.x) * bounds.width, y: CGFloat(item.y) * bounds.height)
-				dragOffset = CGPoint(x: center.x - pt.x, y: center.y - pt.y)
+				editMode = .dragging(controlId: item.id, offset: CGPoint(x: center.x - pt.x, y: center.y - pt.y))
 				if store.activeProfile.hapticsEnabled {
 					selectionFeedback.selectionChanged()
 				}
 			} else {
 				store.selectedControlId = nil
-				draggingControlId = nil
-				draggingTouchId = nil
+				editTouchId = nil
+				editMode = .none
 			}
 			setNeedsDisplay()
 			return
@@ -230,39 +326,123 @@ final class VirtualGamepadOverlayView: UIView {
 				switch item.kind {
 				case .button:
 					if let action = item.action {
-						if item.behavior == .toggle {
-							if lockedControlIds.contains(item.id) {
-								lockedControlIds.remove(item.id)
-								stopTurbo(for: item.id, action: action)
-								sendAction(action, pressed: false)
+						// Check Double-Tap secondary action
+						if let dtAction = item.doubleTapAction,
+						   let lastTap = lastTapTimeByControl[item.id],
+						   (now - lastTap) <= 0.28 {
+							lastTapTimeByControl[item.id] = nil
+							fireMomentaryAction(dtAction)
+							if haptics { impactMedium.impactOccurred() }
+							activeTouches[tid] = state
+							continue
+						}
+						lastTapTimeByControl[item.id] = now
+
+						// Schedule Long-Press secondary action if configured
+						if let lpAction = item.longPressAction {
+							let delay = max(0.22, min(1.0, item.longPressDelay))
+							let work = DispatchWorkItem { [weak self] in
+								guard let self = self, var st = self.activeTouches[tid] else { return }
+								st.didFireLongPress = true
+								self.activeTouches[tid] = st
+								self.fireMomentaryAction(lpAction)
+								if self.store.activeProfile.hapticsEnabled {
+									self.impactMedium.impactOccurred()
+								}
+							}
+							longPressWorkItems[tid] = work
+							DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+						}
+
+						// Handle special Meta / Action-Set buttons immediately
+						switch action {
+						case .switchProfile(let name):
+							if haptics { impactMedium.impactOccurred() }
+							store.switchToProfile(named: name, showToast: true)
+							continue
+
+						case .cycleNextProfile:
+							if haptics { impactMedium.impactOccurred() }
+							store.cycleNextProfile(showToast: true)
+							continue
+
+						case .holdProfileLayer(let name):
+							state.isHoldLayerTouch = true
+							activeHoldLayerTouchId = tid
+							activeTouches[tid] = state
+							if haptics { impactMedium.impactOccurred() }
+							store.beginHoldLayer(named: name)
+							continue
+
+						case .toggleGyro:
+							var p = store.activeProfile
+							p.gyro.enabled.toggle()
+							store.activeProfile = p
+							store.showBanner(p.gyro.enabled ? L("gp.gyroOn") : "\(L("gp.gyro")) OFF", duration: 0.9)
+							if haptics { impactMedium.impactOccurred() }
+							activeTouches[tid] = state
+							continue
+
+						case .recenterGyro:
+							motion.recenterSteering()
+							store.showBanner(L("toast.gyroRecentered"), duration: 0.9)
+							if haptics { impactLight.impactOccurred() }
+							activeTouches[tid] = state
+							continue
+
+						case .sniperSens(let mult):
+							state.isSniperTouch = true
+							if item.behavior == .toggle {
+								if lockedControlIds.contains(item.id) {
+									lockedControlIds.remove(item.id)
+									store.activeSensitivityMultiplier = 1.0
+								} else {
+									lockedControlIds.insert(item.id)
+									store.activeSensitivityMultiplier = max(0.15, min(0.95, mult))
+								}
 							} else {
-								lockedControlIds.insert(item.id)
-								if item.turboEnabled {
+								store.activeSensitivityMultiplier = max(0.15, min(0.95, mult))
+							}
+							if haptics { impactLight.impactOccurred() }
+
+						case .macro(let steps):
+							runMacro(steps)
+							if haptics { impactLight.impactOccurred() }
+
+						default:
+							if item.behavior == .toggle {
+								if lockedControlIds.contains(item.id) {
+									lockedControlIds.remove(item.id)
+									stopTurbo(for: item.id, action: action)
+									sendAction(action, pressed: false)
+								} else {
+									lockedControlIds.insert(item.id)
+									if item.turboEnabled {
+										startTurbo(for: item, action: action)
+									} else {
+										sendAction(action, pressed: true)
+									}
+								}
+							} else {
+								if lockedControlIds.contains(item.id) {
+									lockedControlIds.remove(item.id)
+									state.didSwipeLockThisTouch = true
+									stopTurbo(for: item.id, action: action)
+									sendAction(action, pressed: false)
+								} else if item.turboEnabled {
 									startTurbo(for: item, action: action)
 								} else {
-									sendAction(action, pressed: true)
+									if case .gamepadTrigger(let side) = action, item.analogTriggerSlide {
+										let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: true)
+										state.analogValue = val
+										sendAnalogTrigger(side, value: val)
+									} else {
+										sendAction(action, pressed: true)
+									}
 								}
 							}
-						} else {
-							// If it was swipe-locked, tapping again unlocks it
-							if lockedControlIds.contains(item.id) {
-								lockedControlIds.remove(item.id)
-								state.didSwipeLockThisTouch = true
-								stopTurbo(for: item.id, action: action)
-								sendAction(action, pressed: false)
-							} else if item.turboEnabled {
-								startTurbo(for: item, action: action)
-							} else {
-								if case .gamepadTrigger(let side) = action, item.analogTriggerSlide {
-									let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: true)
-									state.analogValue = val
-									sendAnalogTrigger(side, value: val)
-								} else {
-									sendAction(action, pressed: true)
-								}
-							}
+							if haptics { impactLight.impactOccurred() }
 						}
-						if haptics { impactLight.impactOccurred() }
 					}
 
 				case .thumbstick(let mode):
@@ -300,7 +480,6 @@ final class VirtualGamepadOverlayView: UIView {
 
 				activeTouches[tid] = state
 			} else if profile.emptyTouchMode == .rightStickAim || profile.emptyTouchMode == .directMouseLook {
-				// Empty space Touch Camera (Smooth Right-Stick 120Hz OR Direct Mouse 1:1!)
 				let mode: VirtualTrackpadMode = (profile.emptyTouchMode == .directMouseLook) ? .mouse : .rightStick
 				let state = ActiveTouchState(
 					role: .emptyTouchCamera(mode),
@@ -333,20 +512,66 @@ final class VirtualGamepadOverlayView: UIView {
 		guard store.isVisible else { return }
 
 		if store.isEditing {
-			guard let dragId = draggingControlId,
-				  let dragTid = draggingTouchId,
-				  let touch = touches.first(where: { ObjectIdentifier($0) == dragTid }),
+			guard let editTid = editTouchId,
+				  let touch = touches.first(where: { ObjectIdentifier($0) == editTid }),
 				  bounds.width > 0, bounds.height > 0 else { return }
 
 			let pt = touch.location(in: self)
-			var nx = Double((pt.x + dragOffset.x) / bounds.width)
-			var ny = Double((pt.y + dragOffset.y) / bounds.height)
-			if store.activeProfile.snapToGrid {
-				let step = 0.02
-				nx = (nx / step).rounded() * step
-				ny = (ny / step).rounded() * step
+			switch editMode {
+			case .none:
+				break
+
+			case .resizing(let controlId, let startPt, let startW, let startH, let lockAspect):
+				let dx = Double(pt.x - startPt.x) / 60.0
+				let dy = Double(pt.y - startPt.y) / 60.0
+				if lockAspect {
+					let delta = (dx + dy) * 0.5
+					let uniform = max(0.45, min(2.4, startW + delta))
+					store.resizeControl(id: controlId, widthScale: uniform, heightScale: uniform)
+				} else {
+					store.resizeControl(id: controlId, widthScale: startW + dx, heightScale: startH + dy)
+				}
+				activeSnapGuideX = nil
+				activeSnapGuideY = nil
+
+			case .dragging(let controlId, let offset):
+				var nx = Double((pt.x + offset.x) / bounds.width)
+				var ny = Double((pt.y + offset.y) / bounds.height)
+				if store.activeProfile.snapToGrid {
+					let step = 0.01
+					nx = (nx / step).rounded() * step
+					ny = (ny / step).rounded() * step
+				}
+
+				// Figma-style magnetic alignment to screen center and other controls' X/Y centers
+				let snapTolerance = 0.014
+				var guideX: CGFloat? = nil
+				var guideY: CGFloat? = nil
+
+				if abs(nx - 0.5) < snapTolerance {
+					nx = 0.5
+					guideX = bounds.width * 0.5
+				}
+				if abs(ny - 0.5) < snapTolerance {
+					ny = 0.5
+					guideY = bounds.height * 0.5
+				}
+
+				for other in store.activeProfile.controls where other.id != controlId {
+					if guideX == nil && abs(nx - other.x) < snapTolerance {
+						nx = other.x
+						guideX = CGFloat(other.x) * bounds.width
+					}
+					if guideY == nil && abs(ny - other.y) < snapTolerance {
+						ny = other.y
+						guideY = CGFloat(other.y) * bounds.height
+					}
+				}
+
+				activeSnapGuideX = guideX
+				activeSnapGuideY = guideY
+				store.moveControl(id: controlId, x: nx, y: ny)
 			}
-			store.moveControl(id: dragId, x: nx, y: ny)
 			setNeedsDisplay()
 			return
 		}
@@ -391,7 +616,6 @@ final class VirtualGamepadOverlayView: UIView {
 				case .button:
 					guard let action = item.action else { break }
 					if item.behavior == .swipeLock && !state.didSwipeLockThisTouch && !lockedControlIds.contains(item.id) {
-						// Swipe UP to engage lock / cruise control
 						if state.startPoint.y - pt.y >= 30 {
 							lockedControlIds.insert(item.id)
 							state.didSwipeLockThisTouch = true
@@ -445,7 +669,6 @@ final class VirtualGamepadOverlayView: UIView {
 					let dist = hypot(dx, dy)
 					let newIdx: Int?
 					if dist > 26 {
-						// Angle starting from top (-pi/2), clockwise
 						var angle = atan2(dy, dx) + (.pi / 2)
 						if angle < 0 { angle += 2 * .pi }
 						let sliceAngle = (2 * .pi) / CGFloat(count)
@@ -480,9 +703,11 @@ final class VirtualGamepadOverlayView: UIView {
 
 	private func handleTouchesFinished(_ touches: Set<UITouch>, cancelled: Bool) {
 		if store.isEditing {
-			for touch in touches where ObjectIdentifier(touch) == draggingTouchId {
-				draggingControlId = nil
-				draggingTouchId = nil
+			for touch in touches where ObjectIdentifier(touch) == editTouchId {
+				editMode = .none
+				editTouchId = nil
+				activeSnapGuideX = nil
+				activeSnapGuideY = nil
 			}
 			setNeedsDisplay()
 			return
@@ -493,6 +718,15 @@ final class VirtualGamepadOverlayView: UIView {
 
 		for touch in touches {
 			let tid = ObjectIdentifier(touch)
+			longPressWorkItems.removeValue(forKey: tid)?.cancel()
+
+			if activeHoldLayerTouchId == tid {
+				activeHoldLayerTouchId = nil
+				activeTouches.removeValue(forKey: tid)
+				store.endHoldLayer()
+				continue
+			}
+
 			guard let state = activeTouches.removeValue(forKey: tid) else { continue }
 
 			switch state.role {
@@ -510,7 +744,11 @@ final class VirtualGamepadOverlayView: UIView {
 				let item = profile.controls.first(where: { $0.id == controlId })
 				switch kind {
 				case .button:
-					if let item = item, let action = item.action {
+					if state.isSniperTouch {
+						if let item = item, !lockedControlIds.contains(item.id) {
+							store.activeSensitivityMultiplier = 1.0
+						}
+					} else if let item = item, let action = item.action {
 						if !lockedControlIds.contains(item.id) && !state.didSwipeLockThisTouch {
 							let stillHeld = activeTouches.values.contains {
 								if case .control(let cid, _) = $0.role { return cid == controlId }
@@ -556,19 +794,49 @@ final class VirtualGamepadOverlayView: UIView {
 		}
 
 		syncMotionGates()
+		wakeGhostOverlayAndSchedule()
 		setNeedsDisplay()
+	}
+
+	// MARK: - Sequential Timed Macro Runner
+
+	private func runMacro(_ steps: [VirtualMacroStep]) {
+		guard !steps.isEmpty else { return }
+		var cursorMs: Double = 0
+		for step in steps {
+			let startSec = cursorMs / 1000.0
+			let holdSec = Double(max(15, min(2000, step.holdMs))) / 1000.0
+			let delaySec = Double(max(0, min(3000, step.delayAfterMs))) / 1000.0
+
+			let pressWork = DispatchWorkItem { [weak self] in
+				self?.sendComboAtom(step.atom, pressed: true)
+			}
+			let releaseWork = DispatchWorkItem { [weak self] in
+				self?.sendComboAtom(step.atom, pressed: false)
+			}
+			macroWorkItems.append(pressWork)
+			macroWorkItems.append(releaseWork)
+
+			DispatchQueue.main.asyncAfter(deadline: .now() + startSec, execute: pressWork)
+			DispatchQueue.main.asyncAfter(deadline: .now() + startSec + holdSec, execute: releaseWork)
+
+			cursorMs += Double(max(15, step.holdMs) + max(0, step.delayAfterMs))
+		}
+	}
+
+	private func cancelAllMacros() {
+		for w in macroWorkItems { w.cancel() }
+		macroWorkItems.removeAll()
 	}
 
 	// MARK: - Analog Trigger Helper
 
 	private func computeAnalogTriggerValue(item: VirtualControlItem, rect: CGRect, point: CGPoint, isInitialTouch: Bool) -> Double {
 		if item.shape == .pedal {
-			// Tall pedal: bottom = 15%, top = 100%
 			let progress = Double((rect.maxY - point.y) / max(1, rect.height))
 			return max(0.15, min(1.0, progress))
 		} else {
 			if isInitialTouch { return 1.0 }
-			// Pill trigger: starts at 100%, dragging down feathers down to 15%
 			let downShift = Double(max(0, point.y - rect.midY))
 			let range = Double(max(40, rect.height * 1.4))
 			return max(0.15, min(1.0, 1.0 - (downShift / range)))
@@ -627,6 +895,11 @@ final class VirtualGamepadOverlayView: UIView {
 
 	func releaseAllInputs() {
 		stopAllTurboTimers()
+		cancelAllMacros()
+		for (_, w) in longPressWorkItems { w.cancel() }
+		longPressWorkItems.removeAll()
+		activeHoldLayerTouchId = nil
+		store.activeSensitivityMultiplier = 1.0
 		cameraOwnerTouchId = nil
 		cameraEngine.end()
 		activeTouches.removeAll()
@@ -669,20 +942,37 @@ final class VirtualGamepadOverlayView: UIView {
 	}
 
 	private func fireMomentaryAction(_ action: VirtualControlAction) {
-		sendAction(action, pressed: true)
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self] in
-			self?.sendAction(action, pressed: false)
+		switch action {
+		case .switchProfile(let name):
+			store.switchToProfile(named: name, showToast: true)
+		case .cycleNextProfile:
+			store.cycleNextProfile(showToast: true)
+		case .holdProfileLayer(let name):
+			store.switchToProfile(named: name, showToast: true)
+		case .toggleGyro:
+			var p = store.activeProfile
+			p.gyro.enabled.toggle()
+			store.activeProfile = p
+			store.showBanner(p.gyro.enabled ? L("gp.gyroOn") : "\(L("gp.gyro")) OFF", duration: 0.9)
+		case .recenterGyro:
+			motion.recenterSteering()
+			store.showBanner(L("toast.gyroRecentered"), duration: 0.9)
+		case .sniperSens(let mult):
+			store.activeSensitivityMultiplier = store.activeSensitivityMultiplier < 0.99 ? 1.0 : mult
+		case .macro(let steps):
+			runMacro(steps)
+		default:
+			sendAction(action, pressed: true)
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self] in
+				self?.sendAction(action, pressed: false)
+			}
 		}
 	}
 
 	private func sendAnalogTrigger(_ side: VirtualTriggerSide, value: Double) {
 		guard ParsecBackgroundManager.shared.hasActiveConnection else { return }
 		let clamped = max(0.0, min(1.0, value))
-		if clamped > 0.01 {
-			activeTriggers.insert(side)
-		} else {
-			activeTriggers.remove(side)
-		}
+		if clamped > 0.01 { activeTriggers.insert(side) } else { activeTriggers.remove(side) }
 		let iv = Int16(max(0, min(32767, Int(round(clamped * 32767.0)))))
 		CParsec.sendGameControllerAxisMessage(controllerId: controllerId, side.parsecAxis, iv)
 	}
@@ -725,9 +1015,10 @@ final class VirtualGamepadOverlayView: UIView {
 			}
 
 		case .combo(let atoms):
-			for atom in atoms {
-				sendComboAtom(atom, pressed: pressed)
-			}
+			for atom in atoms { sendComboAtom(atom, pressed: pressed) }
+
+		case .macro, .switchProfile, .cycleNextProfile, .holdProfileLayer, .sniperSens, .toggleGyro, .recenterGyro:
+			break
 		}
 	}
 
@@ -757,7 +1048,6 @@ final class VirtualGamepadOverlayView: UIView {
 
 		guard ParsecBackgroundManager.shared.hasActiveConnection else { return }
 
-		// Outer-ring auto-sprint with hysteresis
 		if item.autoSprintEnabled {
 			let thresh = max(0.70, min(0.98, item.autoSprintThreshold))
 			if !state.autoSprintActive && rawMag >= thresh {
@@ -795,10 +1085,10 @@ final class VirtualGamepadOverlayView: UIView {
 
 		case .wasd:
 			var desired = Set<UInt32>()
-			if ny < -0.25 { desired.insert(26) } // W
-			if ny > 0.25 { desired.insert(22) }  // S
-			if nx < -0.25 { desired.insert(4) }  // A
-			if nx > 0.25 { desired.insert(7) }   // D
+			if ny < -0.25 { desired.insert(26) }
+			if ny > 0.25 { desired.insert(22) }
+			if nx < -0.25 { desired.insert(4) }
+			if nx > 0.25 { desired.insert(7) }
 
 			let toRelease = state.activeWASD.subtracting(desired)
 			let toPress = desired.subtracting(state.activeWASD)
@@ -853,30 +1143,17 @@ final class VirtualGamepadOverlayView: UIView {
 		if dist > radius * dz {
 			let deg = atan2(dy, dx) * 180.0 / .pi
 			if item.dpadEightWay {
-				if deg >= -112.5 && deg <= -67.5 {
-					desired.insert(.up)
-				} else if deg > -67.5 && deg < -22.5 {
-					desired.insert(.up); desired.insert(.right)
-				} else if deg >= -22.5 && deg <= 22.5 {
-					desired.insert(.right)
-				} else if deg > 22.5 && deg < 67.5 {
-					desired.insert(.down); desired.insert(.right)
-				} else if deg >= 67.5 && deg <= 112.5 {
-					desired.insert(.down)
-				} else if deg > 112.5 && deg < 157.5 {
-					desired.insert(.down); desired.insert(.left)
-				} else if deg >= 157.5 || deg <= -157.5 {
-					desired.insert(.left)
-				} else {
-					desired.insert(.up); desired.insert(.left)
-				}
+				if deg >= -112.5 && deg <= -67.5 { desired.insert(.up) }
+				else if deg > -67.5 && deg < -22.5 { desired.insert(.up); desired.insert(.right) }
+				else if deg >= -22.5 && deg <= 22.5 { desired.insert(.right) }
+				else if deg > 22.5 && deg < 67.5 { desired.insert(.down); desired.insert(.right) }
+				else if deg >= 67.5 && deg <= 112.5 { desired.insert(.down) }
+				else if deg > 112.5 && deg < 157.5 { desired.insert(.down); desired.insert(.left) }
+				else if deg >= 157.5 || deg <= -157.5 { desired.insert(.left) }
+				else { desired.insert(.up); desired.insert(.left) }
 			} else {
-				// Crisp 4-way cardinal lock
-				if abs(dx) > abs(dy) {
-					desired.insert(dx > 0 ? .right : .left)
-				} else {
-					desired.insert(dy > 0 ? .down : .up)
-				}
+				if abs(dx) > abs(dy) { desired.insert(dx > 0 ? .right : .left) }
+				else { desired.insert(dy > 0 ? .down : .up) }
 			}
 		}
 
@@ -886,16 +1163,12 @@ final class VirtualGamepadOverlayView: UIView {
 			for dir in toRelease { sendDPadDirection(dir, mode: mode, pressed: false) }
 			for dir in toPress { sendDPadDirection(dir, mode: mode, pressed: true) }
 			state.activeDirections = desired
-			if haptics && !toPress.isEmpty {
-				selectionFeedback.selectionChanged()
-			}
+			if haptics && !toPress.isEmpty { selectionFeedback.selectionChanged() }
 		}
 	}
 
 	private func releaseDPad(mode: VirtualDPadMode, directions: Set<DPadDirection>) {
-		for dir in directions {
-			sendDPadDirection(dir, mode: mode, pressed: false)
-		}
+		for dir in directions { sendDPadDirection(dir, mode: mode, pressed: false) }
 	}
 
 	private func sendDPadDirection(_ dir: DPadDirection, mode: VirtualDPadMode, pressed: Bool) {
@@ -915,10 +1188,7 @@ final class VirtualGamepadOverlayView: UIView {
 		case .arrows:
 			let code: UInt32
 			switch dir {
-			case .up: code = 82
-			case .down: code = 81
-			case .left: code = 80
-			case .right: code = 79
+			case .up: code = 82; case .down: code = 81; case .left: code = 80; case .right: code = 79
 			}
 			if pressed { pressedKeyCodes.insert(code) } else { pressedKeyCodes.remove(code) }
 			CParsec.sendKeyboardMessage(keyCode: code, pressed: pressed)
@@ -926,10 +1196,7 @@ final class VirtualGamepadOverlayView: UIView {
 		case .wasd:
 			let code: UInt32
 			switch dir {
-			case .up: code = 26
-			case .down: code = 22
-			case .left: code = 4
-			case .right: code = 7
+			case .up: code = 26; case .down: code = 22; case .left: code = 4; case .right: code = 7
 			}
 			if pressed { pressedKeyCodes.insert(code) } else { pressedKeyCodes.remove(code) }
 			CParsec.sendKeyboardMessage(keyCode: code, pressed: pressed)
@@ -948,7 +1215,6 @@ final class VirtualGamepadOverlayView: UIView {
 			drawEditGrid(in: ctx)
 		}
 
-		// Collect any open radial menu to draw last (on top of everything)
 		var openRadial: (VirtualControlItem, ActiveTouchState)?
 
 		for item in profile.controls {
@@ -960,14 +1226,17 @@ final class VirtualGamepadOverlayView: UIView {
 				return false
 			}
 			let isLocked = lockedControlIds.contains(item.id)
-			let isPressed = activeState != nil || isLocked
+			var isMetaActive = false
+			if case .toggleGyro = item.action, profile.gyro.enabled { isMetaActive = true }
+			if case .sniperSens = item.action, store.activeSensitivityMultiplier < 0.99 { isMetaActive = true }
+			let isPressed = activeState != nil || isLocked || isMetaActive
 
 			ctx.saveGState()
 			ctx.setAlpha(editing ? max(0.62, effectiveAlpha) : effectiveAlpha)
 
 			switch item.kind {
 			case .button:
-				drawButton(item: item, frame: frame, theme: theme, isPressed: isPressed, isLocked: isLocked, analogValue: isLocked ? 1.0 : (activeState?.analogValue ?? 0.0), in: ctx)
+				drawButton(item: item, frame: frame, theme: theme, isPressed: isPressed, isLocked: isLocked || isMetaActive, analogValue: isLocked ? 1.0 : (activeState?.analogValue ?? 0.0), in: ctx)
 			case .thumbstick(let mode):
 				drawThumbstick(item: item, mode: mode, frame: frame, theme: theme, activeState: activeState, in: ctx)
 			case .dpad:
@@ -976,19 +1245,21 @@ final class VirtualGamepadOverlayView: UIView {
 				drawTrackpad(item: item, frame: frame, theme: theme, isActive: activeState != nil, in: ctx)
 			case .radialMenu:
 				drawRadialButton(item: item, frame: frame, theme: theme, isOpen: activeState != nil, in: ctx)
-				if let st = activeState, !editing {
-					openRadial = (item, st)
-				}
+				if let st = activeState, !editing { openRadial = (item, st) }
 			}
 
 			ctx.restoreGState()
 
 			if editing {
-				drawEditSelection(frame: frame, isSelected: isSelected, in: ctx)
+				drawEditSelection(item: item, frame: frame, isSelected: isSelected, in: ctx)
 			}
 		}
 
-		// Render expanded radial wheel on top of all other controls
+		// Figma Magnetic Snap Guide Lines on top of everything during drag
+		if editing {
+			drawMagneticSnapGuides(in: ctx)
+		}
+
 		if let (radialItem, radialState) = openRadial {
 			drawExpandedRadialWheel(item: radialItem, state: radialState, in: ctx)
 		}
@@ -1018,8 +1289,7 @@ final class VirtualGamepadOverlayView: UIView {
 			}
 			ctx.strokePath()
 		}
-		// Center alignment crosshairs
-		ctx.setStrokeColor(Self.accentCyan.withAlphaComponent(0.22).cgColor)
+		ctx.setStrokeColor(Self.accentCyan.withAlphaComponent(0.20).cgColor)
 		ctx.setLineDash(phase: 0, lengths: [6, 6])
 		ctx.move(to: CGPoint(x: bounds.midX, y: 0))
 		ctx.addLine(to: CGPoint(x: bounds.midX, y: bounds.height))
@@ -1029,15 +1299,43 @@ final class VirtualGamepadOverlayView: UIView {
 		ctx.restoreGState()
 	}
 
-	private func drawEditSelection(frame: CGRect, isSelected: Bool, in ctx: CGContext) {
+	private func drawMagneticSnapGuides(in ctx: CGContext) {
+		guard activeSnapGuideX != nil || activeSnapGuideY != nil else { return }
 		ctx.saveGState()
-		let box = frame.insetBy(dx: -4, dy: -4)
+		ctx.setStrokeColor(Self.accentCyan.cgColor)
+		ctx.setLineWidth(1.6)
+		if let gx = activeSnapGuideX {
+			ctx.move(to: CGPoint(x: gx, y: 0))
+			ctx.addLine(to: CGPoint(x: gx, y: bounds.height))
+		}
+		if let gy = activeSnapGuideY {
+			ctx.move(to: CGPoint(x: 0, y: gy))
+			ctx.addLine(to: CGPoint(x: bounds.width, y: gy))
+		}
+		ctx.strokePath()
+		ctx.restoreGState()
+	}
+
+	private func drawEditSelection(item: VirtualControlItem, frame: CGRect, isSelected: Bool, in ctx: CGContext) {
+		ctx.saveGState()
+		let box = frame.insetBy(dx: -5, dy: -5)
 		let path = UIBezierPath(roundedRect: box, cornerRadius: 10)
 		if isSelected {
 			ctx.setStrokeColor(Self.accentCyan.cgColor)
-			ctx.setLineWidth(2.6)
+			ctx.setLineWidth(2.4)
 			ctx.addPath(path.cgPath)
 			ctx.strokePath()
+
+			// Direct Corner Resize Handle at bottom-right
+			let hc = CGPoint(x: box.maxX, y: box.maxY)
+			let hr: CGFloat = 10
+			let hRect = CGRect(x: hc.x - hr, y: hc.y - hr, width: hr * 2, height: hr * 2)
+			ctx.setFillColor(Self.accentCyan.cgColor)
+			ctx.fillEllipse(in: hRect)
+			ctx.setStrokeColor(UIColor.black.cgColor)
+			ctx.setLineWidth(1.5)
+			ctx.strokeEllipse(in: hRect)
+			drawCenteredLabel("⤡", in: hRect, fontSize: 11, color: .black, shadow: false)
 		} else {
 			ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.32).cgColor)
 			ctx.setLineWidth(1.0)
@@ -1071,38 +1369,47 @@ final class VirtualGamepadOverlayView: UIView {
 
 	private func drawButton(item: VirtualControlItem, frame: CGRect, theme: VirtualGamepadTheme, isPressed: Bool, isLocked: Bool, analogValue: Double, in ctx: CGContext) {
 		let accent = UIColor.fromHex(item.accentHex) ?? UIColor.white
+		let customFill = UIColor.fromHex(item.fillHex)
+		let customBorder = UIColor.fromHex(item.borderHex)
+		let customText = UIColor.fromHex(item.textHex)
 		let drawRect = isPressed ? frame.insetBy(dx: 1.5, dy: 1.5) : frame
 
 		let cornerRadius: CGFloat
-		switch item.shape {
-		case .circle: cornerRadius = min(drawRect.width, drawRect.height) / 2
-		case .pill: cornerRadius = min(drawRect.width, drawRect.height) / 2
-		case .roundedRect: cornerRadius = 12
-		case .pedal: cornerRadius = 14
+		if let overrideR = item.cornerRadiusOverride {
+			cornerRadius = min(min(drawRect.width, drawRect.height) / 2, CGFloat(max(0, overrideR)))
+		} else {
+			switch item.shape {
+			case .circle: cornerRadius = min(drawRect.width, drawRect.height) / 2
+			case .pill: cornerRadius = min(drawRect.width, drawRect.height) / 2
+			case .roundedRect: cornerRadius = 12
+			case .pedal: cornerRadius = 14
+			}
 		}
 
 		let path = UIBezierPath(roundedRect: drawRect, cornerRadius: cornerRadius)
 
-		// Base fill by theme
 		switch theme {
 		case .glassPro:
 			ctx.saveGState()
 			ctx.addPath(path.cgPath)
 			ctx.clip()
 
-			let baseFill = isPressed
-				? accent.withAlphaComponent(0.50)
-				: UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 0.72)
+			let baseFill: UIColor
+			if isPressed {
+				baseFill = (customFill ?? accent).withAlphaComponent(0.52)
+			} else if let cf = customFill {
+				baseFill = cf.withAlphaComponent(0.72)
+			} else {
+				baseFill = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 0.72)
+			}
 			ctx.setFillColor(baseFill.cgColor)
 			ctx.fill(drawRect)
 
-			// Subtle colored inner ambient tint on accent buttons
-			if !isPressed && item.accentHex != nil {
+			if !isPressed && customFill == nil && item.accentHex != nil {
 				ctx.setFillColor(accent.withAlphaComponent(0.14).cgColor)
 				ctx.fill(drawRect)
 			}
 
-			// Analog trigger vertical fill gauge
 			if isPressed && item.analogTriggerSlide && analogValue > 0.01 {
 				let fillH = drawRect.height * CGFloat(analogValue)
 				let gaugeRect = CGRect(x: drawRect.minX, y: drawRect.maxY - fillH, width: drawRect.width, height: fillH)
@@ -1110,20 +1417,19 @@ final class VirtualGamepadOverlayView: UIView {
 				ctx.fill(gaugeRect)
 			}
 
-			// Top glass specular sheen
 			let sheenRect = CGRect(x: drawRect.minX, y: drawRect.minY, width: drawRect.width, height: drawRect.height * 0.42)
 			ctx.setFillColor(UIColor.white.withAlphaComponent(isPressed ? 0.16 : 0.09).cgColor)
 			ctx.fill(sheenRect)
 			ctx.restoreGState()
 
 		case .classic:
-			let fillColor = isPressed ? accent.withAlphaComponent(0.55) : UIColor(white: 0.08, alpha: 0.65)
+			let fillColor = isPressed ? (customFill ?? accent).withAlphaComponent(0.55) : (customFill ?? UIColor(white: 0.08, alpha: 1.0)).withAlphaComponent(0.65)
 			ctx.setFillColor(fillColor.cgColor)
 			ctx.addPath(path.cgPath)
 			ctx.fillPath()
 
 		case .outline:
-			let fillColor = isPressed ? accent.withAlphaComponent(0.38) : UIColor.black.withAlphaComponent(0.14)
+			let fillColor = isPressed ? (customFill ?? accent).withAlphaComponent(0.38) : UIColor.black.withAlphaComponent(0.14)
 			ctx.setFillColor(fillColor.cgColor)
 			ctx.addPath(path.cgPath)
 			ctx.fillPath()
@@ -1134,16 +1440,19 @@ final class VirtualGamepadOverlayView: UIView {
 		if isLocked {
 			borderColor = Self.accentGreen
 		} else if isPressed {
-			borderColor = accent
+			borderColor = customBorder ?? accent
+		} else if let cb = customBorder {
+			borderColor = cb.withAlphaComponent(0.85)
 		} else {
 			borderColor = (item.accentHex != nil ? accent : UIColor.white).withAlphaComponent(theme == .outline ? 0.85 : 0.72)
 		}
+		let bw = CGFloat(max(0.5, min(4.5, item.borderWidth)))
 		ctx.setStrokeColor(borderColor.cgColor)
-		ctx.setLineWidth(isPressed || isLocked ? 2.6 : (theme == .glassPro ? 1.9 : 1.6))
+		ctx.setLineWidth(isPressed || isLocked ? bw + 0.7 : bw)
 		ctx.addPath(path.cgPath)
 		ctx.strokePath()
 
-		// Toggle / Swipe-Lock indicator pill at bottom
+		// Toggle / Swipe-Lock badge
 		if item.behavior != .hold {
 			let badgeW: CGFloat = isLocked ? 14 : 6
 			let badgeH: CGFloat = 4
@@ -1154,13 +1463,55 @@ final class VirtualGamepadOverlayView: UIView {
 			ctx.fillPath()
 		}
 
-		// High-contrast crisp label (always bright white in Glass Pro!)
+		// Subtle multi-action indicator dot (top-right inside button) if Long-Press / Double-Tap bound
+		if item.hasSecondaryActions {
+			let d: CGFloat = 5
+			let dotRect = CGRect(x: drawRect.maxX - d - 6, y: drawRect.minY + 6, width: d, height: d)
+			ctx.setFillColor(Self.accentCyan.withAlphaComponent(0.9).cgColor)
+			ctx.fillEllipse(in: dotRect)
+		}
+
+		// Content: SF Symbol icon + optional label, OR label only
 		let minDim = min(drawRect.width, drawRect.height)
-		let factor: CGFloat = item.label.count <= 2 ? 0.37 : (item.label.count <= 4 ? 0.28 : 0.22)
-		let fontSize = max(10, min(19, minDim * factor))
-		let textColor: UIColor = (theme == .glassPro || isPressed) ? .white : (UIColor.fromHex(item.accentHex) ?? .white)
+		let fontScale = CGFloat(max(0.6, min(1.8, item.fontSizeScale)))
+		let textColor: UIColor = customText ?? ((theme == .glassPro || isPressed) ? .white : (UIColor.fromHex(item.accentHex) ?? .white))
 		let displayLabel = isLocked && item.behavior == .swipeLock ? "\(item.label) 🔒" : item.label
-		drawCenteredLabel(displayLabel, in: drawRect, fontSize: fontSize, color: textColor, shadow: true)
+
+		if let symName = item.sfSymbol, !symName.isEmpty,
+		   let rawImg = UIImage(systemName: symName) {
+			let iconSize = max(12, min(30, minDim * (displayLabel.isEmpty ? 0.46 : 0.34) * fontScale))
+			let cfg = UIImage.SymbolConfiguration(pointSize: iconSize, weight: .bold)
+			let img = rawImg.withConfiguration(cfg).withTintColor(textColor, renderingMode: .alwaysOriginal)
+			let imgSz = img.size
+
+			if displayLabel.isEmpty {
+				let pt = CGPoint(x: drawRect.midX - imgSz.width / 2, y: drawRect.midY - imgSz.height / 2)
+				img.draw(at: pt)
+			} else if drawRect.width > drawRect.height * 1.35 {
+				// Pill / wide layout: icon left + text right
+				let fSize = max(9, min(16, minDim * 0.28 * fontScale))
+				let ns = displayLabel as NSString
+				let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: fSize, weight: .bold)]
+				let tSz = ns.size(withAttributes: attrs)
+				let spacing: CGFloat = 4
+				let totalW = imgSz.width + spacing + tSz.width
+				let startX = drawRect.midX - totalW / 2
+				img.draw(at: CGPoint(x: startX, y: drawRect.midY - imgSz.height / 2))
+				let textRect = CGRect(x: startX + imgSz.width + spacing, y: drawRect.minY, width: tSz.width + 2, height: drawRect.height)
+				drawCenteredLabel(displayLabel, in: textRect, fontSize: fSize, color: textColor, shadow: true)
+			} else {
+				// Circle / box / pedal: icon top + compact label bottom
+				let fSize = max(8, min(13, minDim * 0.19 * fontScale))
+				let iconY = drawRect.midY - imgSz.height * 0.72
+				img.draw(at: CGPoint(x: drawRect.midX - imgSz.width / 2, y: iconY))
+				let labelRect = CGRect(x: drawRect.minX, y: drawRect.midY + 2, width: drawRect.width, height: fSize + 5)
+				drawCenteredLabel(displayLabel, in: labelRect, fontSize: fSize, color: textColor, shadow: true)
+			}
+		} else {
+			let factor: CGFloat = displayLabel.count <= 2 ? 0.37 : (displayLabel.count <= 4 ? 0.28 : 0.22)
+			let fontSize = max(9, min(24, minDim * factor * fontScale))
+			drawCenteredLabel(displayLabel, in: drawRect, fontSize: fontSize, color: textColor, shadow: true)
+		}
 	}
 
 	private func drawThumbstick(item: VirtualControlItem, mode: VirtualStickMode, frame: CGRect, theme: VirtualGamepadTheme, activeState: ActiveTouchState?, in ctx: CGContext) {
@@ -1168,7 +1519,6 @@ final class VirtualGamepadOverlayView: UIView {
 		let baseCenter = activeState?.stickOrigin ?? CGPoint(x: frame.midX, y: frame.midY)
 		let baseRect = CGRect(x: baseCenter.x - radius, y: baseCenter.y - radius, width: radius * 2, height: radius * 2)
 
-		// Outer ring background
 		switch theme {
 		case .glassPro:
 			ctx.setFillColor(UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 0.58).cgColor)
@@ -1189,7 +1539,6 @@ final class VirtualGamepadOverlayView: UIView {
 		ctx.setLineWidth(isSprinting ? 2.8 : 1.8)
 		ctx.strokeEllipse(in: baseRect)
 
-		// Subtle sprint threshold ring hint if auto-sprint enabled
 		if item.autoSprintEnabled && theme == .glassPro {
 			let sprintR = radius * CGFloat(item.autoSprintThreshold)
 			let sprintRect = CGRect(x: baseCenter.x - sprintR, y: baseCenter.y - sprintR, width: sprintR * 2, height: sprintR * 2)
@@ -1201,7 +1550,6 @@ final class VirtualGamepadOverlayView: UIView {
 			ctx.restoreGState()
 		}
 
-		// Cardinal ticks
 		let tickInset: CGFloat = 7
 		ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.28).cgColor)
 		ctx.setLineWidth(1.3)
@@ -1213,7 +1561,6 @@ final class VirtualGamepadOverlayView: UIView {
 		}
 		ctx.strokePath()
 
-		// Thumb puck & directional glow arc
 		let maxTravel = radius * 0.70
 		var puckCenter = baseCenter
 		if let st = activeState {
@@ -1225,7 +1572,6 @@ final class VirtualGamepadOverlayView: UIView {
 				let a = atan2(dy, dx)
 				puckCenter = CGPoint(x: baseCenter.x + cos(a) * clamped, y: baseCenter.y + sin(a) * clamped)
 
-				// Glowing directional arc on bezel (Glass Pro & Outline)
 				if theme != .classic {
 					ctx.saveGState()
 					let arcColor = isSprinting ? Self.accentGreen : Self.accentCyan
@@ -1246,7 +1592,6 @@ final class VirtualGamepadOverlayView: UIView {
 		ctx.setFillColor((activeState != nil ? puckAccent.withAlphaComponent(0.42) : UIColor(white: 0.20, alpha: theme == .outline ? 0.35 : 0.78)).cgColor)
 		ctx.fillEllipse(in: puckRect)
 
-		// Inner concave thumb ring for Glass Pro
 		if theme == .glassPro {
 			let innerRect = puckRect.insetBy(dx: 5, dy: 5)
 			ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.22).cgColor)
@@ -1259,7 +1604,7 @@ final class VirtualGamepadOverlayView: UIView {
 		ctx.strokeEllipse(in: puckRect)
 
 		let label = isSprinting ? "RUN" : (item.label.isEmpty ? mode.defaultLabel : item.label)
-		drawCenteredLabel(label, in: puckRect, fontSize: max(10, puckRadius * 0.48), color: .white, shadow: true)
+		drawCenteredLabel(label, in: puckRect, fontSize: max(10, puckRadius * 0.45), color: .white, shadow: true)
 	}
 
 	private func drawDPad(item: VirtualControlItem, frame: CGRect, theme: VirtualGamepadTheme, activeDirs: Set<DPadDirection>, in ctx: CGContext) {
@@ -1318,7 +1663,6 @@ final class VirtualGamepadOverlayView: UIView {
 		ctx.addPath(path.cgPath)
 		ctx.strokePath()
 
-		// Subtle dot matrix
 		ctx.setFillColor(UIColor.white.withAlphaComponent(0.20).cgColor)
 		let cols = 5
 		let rows = 4
@@ -1347,7 +1691,6 @@ final class VirtualGamepadOverlayView: UIView {
 		ctx.setLineWidth(isOpen ? 2.5 : 1.9)
 		ctx.strokeEllipse(in: circleRect)
 
-		// Inner dashed wheel ring
 		ctx.saveGState()
 		ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.35).cgColor)
 		ctx.setLineWidth(1.1)
@@ -1363,15 +1706,14 @@ final class VirtualGamepadOverlayView: UIView {
 		guard !slices.isEmpty else { return }
 
 		let center = state.radialCenter
-		let outerR: CGFloat = 110
+		let outerR: CGFloat = 112
 		let innerR: CGFloat = 28
 		let count = slices.count
 		let sliceAngle = (2 * CGFloat.pi) / CGFloat(count)
 
 		ctx.saveGState()
-		// Backdrop wheel ring
 		let wheelRect = CGRect(x: center.x - outerR, y: center.y - outerR, width: outerR * 2, height: outerR * 2)
-		ctx.setFillColor(UIColor(red: 0.05, green: 0.06, blue: 0.10, alpha: 0.86).cgColor)
+		ctx.setFillColor(UIColor(red: 0.05, green: 0.06, blue: 0.10, alpha: 0.88).cgColor)
 		ctx.fillEllipse(in: wheelRect)
 
 		for i in 0..<count {
@@ -1398,14 +1740,13 @@ final class VirtualGamepadOverlayView: UIView {
 			ctx.addPath(wedge.cgPath)
 			ctx.strokePath()
 
-			let labelR = (innerR + outerR) * 0.54
+			let labelR = (innerR + outerR) * 0.55
 			let lx = center.x + cos(midAngle) * labelR
 			let ly = center.y + sin(midAngle) * labelR
-			let lRect = CGRect(x: lx - 36, y: ly - 12, width: 72, height: 24)
+			let lRect = CGRect(x: lx - 38, y: ly - 12, width: 76, height: 24)
 			drawCenteredLabel(slice.label, in: lRect, fontSize: isSelected ? 13 : 11, color: .white, shadow: true)
 		}
 
-		// Center cancel hub
 		let hubRect = CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2)
 		ctx.setFillColor(UIColor(white: 0.10, alpha: 0.92).cgColor)
 		ctx.fillEllipse(in: hubRect)

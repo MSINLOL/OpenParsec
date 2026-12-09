@@ -43,6 +43,12 @@ struct ParsecStatusBar: View {
 
 	var body: some View {
 		// Overlay elements
+		// Always publish live telemetry for Mini Gaming Stats Badge (even when big status bar is hidden)
+		StreamTelemetry.shared.networkMs = Double(pcs.`self`.metrics.0.networkLatency)
+		StreamTelemetry.shared.drawFps = Int(round(CParsec.drawRate))
+		StreamTelemetry.shared.bitrateMbps = Double(pcs.`self`.metrics.0.bitrate)
+		StreamTelemetry.shared.isConnected = true
+
 		if showMenu || SettingsHandler.alwaysShowStatus {
 			VStack {
 				Text(metricInfo)
@@ -268,6 +274,12 @@ struct ParsecStatusBar: View {
 			}
 		}
 
+		// Always publish live telemetry for Mini Gaming Stats Badge (even when big status bar is hidden)
+		StreamTelemetry.shared.networkMs = Double(pcs.`self`.metrics.0.networkLatency)
+		StreamTelemetry.shared.drawFps = Int(round(CParsec.drawRate))
+		StreamTelemetry.shared.bitrateMbps = Double(pcs.`self`.metrics.0.bitrate)
+		StreamTelemetry.shared.isConnected = true
+
 		if showMenu || SettingsHandler.alwaysShowStatus {
 			let str = String.fromBuffer(&pcs.decoder.0.name.0, length: 16).trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
 			metricInfo = "Decode \(String(format: "%.2f", pcs.`self`.metrics.0.decodeLatency))ms    Encode \(String(format: "%.2f", pcs.`self`.metrics.0.encodeLatency))ms    Network \(String(format: "%.2f", pcs.`self`.metrics.0.networkLatency))ms \(NetworkWatcher.shared.interfaceDescription.capitalized)\(deviceState)    Bitrate \(String(format: "%.2f", pcs.`self`.metrics.0.bitrate))Mbps    Queue \(pcs.`self`.metrics.0.queuedFrames)    Draw \(String(format: "%.0f", CParsec.drawRate))fps \(CParsec.rendererName)    \(DataManager.model.encoderFPS > 0 ? "Host \(DataManager.model.encoderFPS)fps    " : "")\(pcs.decoder.0.h265 ? "H265" : "H264") \(pcs.decoder.0.width)x\(pcs.decoder.0.height) \(pcs.decoder.0.color444 ? "4:4:4" : "4:2:0") \(str)"
@@ -474,6 +486,12 @@ struct ParsecView: View {
 				VoiceDictationBar(isPresented: $showDictationBar)
 					.zIndex(6)
 			}
+
+			MiniGamingStatsBadge()
+				.zIndex(3)
+
+			ProfileSwitchToastBanner()
+				.zIndex(7)
 
 			if !gamepadStore.isEditing {
 			HStack(alignment: .top, spacing: 0) {

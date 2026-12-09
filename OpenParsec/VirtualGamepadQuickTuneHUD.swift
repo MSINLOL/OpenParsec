@@ -1,6 +1,123 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Profile Switch / Action Set Floating Banner
+
+struct ProfileSwitchToastBanner: View {
+	@ObservedObject var store = VirtualGamepadStore.shared
+
+	private var accentCyan: Color {
+		Color(red: 0.20, green: 0.78, blue: 1.0)
+	}
+
+	var body: some View {
+		if let msg = store.activeSwitchBanner {
+			VStack {
+				HStack(spacing: 6) {
+					Image(systemName: "gamecontroller.fill")
+						.font(.system(size: 12, weight: .bold))
+						.foregroundColor(accentCyan)
+					Text(msg)
+						.font(.system(size: 13, weight: .bold))
+						.foregroundColor(.white)
+				}
+				.padding(.horizontal, 14)
+				.padding(.vertical, 7)
+				.background(Color.black.opacity(0.82))
+				.overlay(
+					Capsule().stroke(accentCyan.opacity(0.65), lineWidth: 1.2)
+				)
+				.clipShape(Capsule())
+				.padding(.top, 14)
+				Spacer()
+			}
+			.allowsHitTesting(false)
+			.transition(.opacity)
+			.animation(.easeInOut(duration: 0.18), value: store.activeSwitchBanner)
+		}
+	}
+}
+
+// MARK: - Compact Draggable Gaming Stats Badge (Ping ms • FPS • Battery)
+
+struct MiniGamingStatsBadge: View {
+	@ObservedObject var telemetry = StreamTelemetry.shared
+	@ObservedObject var store = VirtualGamepadStore.shared
+	@State private var dragOffset: CGSize = .zero
+	@State private var batteryPct: Int = 100
+
+	private let batteryTimer = Timer.publish(every: 20, on: .main, in: .common).autoconnect()
+
+	private var pingColor: Color {
+		if telemetry.networkMs <= 0 { return .white.opacity(0.7) }
+		if telemetry.networkMs < 32 { return .green }
+		if telemetry.networkMs < 68 { return .yellow }
+		return .red
+	}
+
+	var body: some View {
+		if store.globalSettings.showMiniStatsBadge && !store.isEditing {
+			GeometryReader { geo in
+				let px = CGFloat(store.globalSettings.miniStatsX) * geo.size.width + dragOffset.width
+				let py = CGFloat(store.globalSettings.miniStatsY) * geo.size.height + dragOffset.height
+
+				HStack(spacing: 7) {
+					HStack(spacing: 3) {
+						Circle()
+							.fill(pingColor)
+							.frame(width: 6, height: 6)
+						Text("\(Int(round(telemetry.networkMs)))ms")
+							.foregroundColor(pingColor)
+					}
+					Text("•").foregroundColor(.white.opacity(0.35))
+					Text("\(telemetry.drawFps)fps")
+						.foregroundColor(.white.opacity(0.92))
+					Text("•").foregroundColor(.white.opacity(0.35))
+					HStack(spacing: 2) {
+						Image(systemName: batteryPct <= 20 ? "battery.25" : "battery.100")
+							.font(.system(size: 9))
+							.foregroundColor(batteryPct <= 20 ? .red : .white.opacity(0.8))
+						Text("\(batteryPct)%")
+							.foregroundColor(.white.opacity(0.85))
+					}
+				}
+				.font(.system(size: 10, weight: .bold, design: .monospaced))
+				.padding(.horizontal, 9)
+				.padding(.vertical, 4)
+				.background(Color.black.opacity(0.58))
+				.overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.8))
+				.clipShape(Capsule())
+				.position(
+					x: max(75, min(geo.size.width - 75, px)),
+					y: max(18, min(geo.size.height - 18, py))
+				)
+				.gesture(
+					DragGesture()
+						.onChanged { val in dragOffset = val.translation }
+						.onEnded { val in
+							guard geo.size.width > 0, geo.size.height > 0 else { return }
+							let nx = Double((CGFloat(store.globalSettings.miniStatsX) * geo.size.width + val.translation.width) / geo.size.width)
+							let ny = Double((CGFloat(store.globalSettings.miniStatsY) * geo.size.height + val.translation.height) / geo.size.height)
+							store.globalSettings.miniStatsX = max(0.08, min(0.92, nx))
+							store.globalSettings.miniStatsY = max(0.03, min(0.95, ny))
+							dragOffset = .zero
+						}
+				)
+				.onAppear { updateBattery() }
+				.onReceive(batteryTimer) { _ in updateBattery() }
+			}
+		}
+	}
+
+	private func updateBattery() {
+		UIDevice.current.isBatteryMonitoringEnabled = true
+		let lvl = UIDevice.current.batteryLevel
+		if lvl >= 0 {
+			batteryPct = Int(round(lvl * 100))
+		}
+	}
+}
+
 // MARK: - Live Gyroscope Visual Indicator
 
 struct LiveGyroMeterView: View {

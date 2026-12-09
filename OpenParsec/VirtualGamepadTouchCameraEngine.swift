@@ -164,8 +164,9 @@ final class TouchCameraEngine {
 			hasPendingMove = false
 
 			let invY = params.invertY ? -1.0 : 1.0
-			let rawX = dx * params.sensitivityX * 1.15
-			let rawY = dy * params.sensitivityY * 1.15 * invY
+			let sniperMult = VirtualGamepadStore.shared.activeSensitivityMultiplier
+			let rawX = dx * params.sensitivityX * sniperMult * 1.15
+			let rawY = dy * params.sensitivityY * sniperMult * 1.15 * invY
 
 			// Optional light smoothing for Mouse 1:1
 			let outX: Double
@@ -224,8 +225,9 @@ final class TouchCameraEngine {
 
 			// Responsive normalization (230 pt/s base — ~3x more responsive than v2!)
 			let refSpeed = 230.0
-			var nx = (fx / refSpeed) * params.sensitivityX
-			var ny = (fy / refSpeed) * params.sensitivityY
+			let sniperMult = VirtualGamepadStore.shared.activeSensitivityMultiplier
+			var nx = (fx / refSpeed) * params.sensitivityX * sniperMult
+			var ny = (fy / refSpeed) * params.sensitivityY * sniperMult
 
 			let mag = hypot(nx, ny)
 			if mag > 0.008 {

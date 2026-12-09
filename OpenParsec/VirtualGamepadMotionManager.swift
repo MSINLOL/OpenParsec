@@ -238,8 +238,9 @@ final class VirtualGamepadMotionManager: ObservableObject {
 			if config.invertY { rawY = -rawY }
 
 			// Strong responsive gain + radial deadzone boost so PC games immediately respond
-			var nx = rawX * config.sensitivityX * 0.85
-			var ny = rawY * config.sensitivityY * 0.85
+			let sniperMult = store.activeSensitivityMultiplier
+			var nx = rawX * config.sensitivityX * sniperMult * 0.85
+			var ny = rawY * config.sensitivityY * sniperMult * 0.85
 			let mag = hypot(nx, ny)
 			if mag > 0.02 {
 				let clamped = min(1.0, mag)
@@ -282,8 +283,9 @@ final class VirtualGamepadMotionManager: ObservableObject {
 
 			publishLive(x: max(-1, min(1, rawX * 0.5)), y: max(-1, min(1, rawY * 0.5)), active: true)
 
-			mouseAccumX += rawX * config.sensitivityX * 26.0
-			mouseAccumY += rawY * config.sensitivityY * 26.0
+			let sniperMult = store.activeSensitivityMultiplier
+			mouseAccumX += rawX * config.sensitivityX * sniperMult * 26.0
+			mouseAccumY += rawY * config.sensitivityY * sniperMult * 26.0
 			let dx = Int32(mouseAccumX.rounded(.towardZero))
 			let dy = Int32(mouseAccumY.rounded(.towardZero))
 			mouseAccumX -= Double(dx)
