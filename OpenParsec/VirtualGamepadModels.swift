@@ -1015,6 +1015,9 @@ final class VirtualGamepadStore: ObservableObject {
 	@Published var isVisible: Bool = false {
 		didSet {
 			UserDefaults.standard.set(isVisible, forKey: enabledKey)
+			if isVisible && WorkModeStore.shared.isActive {
+				WorkModeStore.shared.isActive = false
+			}
 			if !isVisible && isEditing { isEditing = false }
 		}
 	}

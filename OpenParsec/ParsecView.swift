@@ -350,6 +350,7 @@ struct ParsecView: View {
     @ObservedObject var dataModel = DataManager.model
 	@ObservedObject var settingsStore = SettingsStore.shared
 	@ObservedObject var gamepadStore = VirtualGamepadStore.shared
+	@ObservedObject var workStore = WorkModeStore.shared
 
     // Computed property for convenience refactoring
     var parsecViewController: ParsecViewController {
@@ -461,6 +462,11 @@ struct ParsecView: View {
 					.zIndex(4)
 			}
 
+			if workStore.isActive && !gamepadStore.isEditing {
+				WorkModeHUD()
+					.zIndex(4)
+			}
+
 			if showQuickTune && !gamepadStore.isEditing {
 				QuickTunePanel(
 					isPresented: $showQuickTune,
@@ -541,6 +547,28 @@ struct ParsecView: View {
 									.foregroundColor(gamepadStore.isVisible ? Color.green : Color("Foreground"))
 									.padding(8)
 									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(gamepadStore.isVisible ? 0.78 : 0.45)))
+									.cornerRadius(10)
+							}
+							.padding(.leading, hudLeadingInset)
+							Spacer()
+						}
+					}
+					if !hideOverlay {
+						HStack {
+							Button(action: {
+								workStore.isActive.toggle()
+								if workStore.isActive {
+									showQuickTune = false
+									showMenu = false
+								}
+							}) {
+								Image(systemName: workStore.isActive ? "briefcase.fill" : "briefcase")
+									.resizable()
+									.aspectRatio(contentMode: .fit)
+									.frame(width: 24, height: 24)
+									.foregroundColor(workStore.isActive ? Color(red: 0.20, green: 0.78, blue: 1.0) : Color("Foreground"))
+									.padding(10)
+									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(workStore.isActive ? 0.82 : 0.45)))
 									.cornerRadius(10)
 							}
 							.padding(.leading, hudLeadingInset)
@@ -756,6 +784,16 @@ struct ParsecView: View {
 					}
 					Button(action: {
 						showMenu = false
+						showQuickTune = false
+						workStore.isActive.toggle()
+					}) {
+						Text("💼 \(L("menu.workMode")): \(workStore.isActive ? "ON" : "OFF")")
+							.padding(8)
+							.frame(maxWidth: .infinity)
+							.multilineTextAlignment(.center)
+					}
+					Button(action: {
+						showMenu = false
 						if showKeyboard { toggleKeyboard() }
 						showDictationBar = true
 					}) {
@@ -930,6 +968,16 @@ struct ParsecView: View {
 			dictationShown.wrappedValue = true
 		}
 
+		WorkModeStore.shared.onRequestToggleZoom = {
+			vc.cycleSmartZoom()
+		}
+		WorkModeStore.shared.onRequestResetZoom = {
+			vc.applySmartZoom(1.0)
+		}
+		WorkModeStore.shared.onRequestDictation = {
+			dictationShown.wrappedValue = true
+		}
+
 		let keyboardShown = $showKeyboard
         parsecViewController.onKeyboardVisibilityChanged = { visible in
             keyboardShown.wrappedValue = visible
@@ -1096,6 +1144,10 @@ struct ParsecView: View {
 
 		CParsec.sendReleaseMessage()
 		parsecViewController.virtualGamepadOverlay?.releaseAllInputs()
+		WorkModeStore.shared.releaseAllHeldInputs()
+		WorkModeStore.shared.onRequestToggleZoom = nil
+		WorkModeStore.shared.onRequestResetZoom = nil
+		WorkModeStore.shared.onRequestDictation = nil
 		VirtualGamepadMotionManager.shared.onShakeDetected = nil
 		VirtualGamepadMotionManager.shared.stopSession()
 		gamepadStore.isEditing = false

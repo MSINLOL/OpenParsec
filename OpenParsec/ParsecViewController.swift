@@ -551,6 +551,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		stopKeyRepeat()
 		optCmdRemapActive = false
 		altKeyHeld = false
+		WorkModeStore.shared.releaseAllHeldInputs()
 	}
 
 	private func isModifierKey(_ keyCode: UIKeyboardHIDUsage) -> Bool {
@@ -863,6 +864,7 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	// Drop all touch state and release any held button so nothing sticks when backgrounded.
 	private func flushAllTouches() {
 		virtualGamepadOverlay?.releaseAllInputs()
+		WorkModeStore.shared.releaseAllHeldInputs()
 		stopMomentum()
 		releaseClickHoldIfNeeded()
 		endCursorIfNeeded()
@@ -897,13 +899,20 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 				CParsec.sendMousePosition(Int32(cursorContentPos.x), Int32(cursorContentPos.y))
 				positionCursorOverlay()
 			}
-			CParsec.sendMouseClickMessage(ParsecMouseButton.init(rawValue: 1), true)
+			if !WorkModeStore.shared.dragLockActive {
+				CParsec.sendMouseClickMessage(ParsecMouseButton.init(rawValue: 1), true)
+			}
 		}
 	}
 
 	private func endCursorIfNeeded() {
-		if isDragging && SettingsHandler.cursorMode == .direct {
+		if isDragging && SettingsHandler.cursorMode == .direct && !WorkModeStore.shared.dragLockActive {
 			CParsec.sendMouseClickMessage(ParsecMouseButton.init(rawValue: 1), false)
+			if WorkModeStore.shared.anyStickyModifierActive {
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+					WorkModeStore.shared.consumeOneShotModifiers()
+				}
+			}
 		}
 	}
 
@@ -1197,11 +1206,16 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 
 	@objc func handleSingleFingerTap(_ gestureRecognizer: UITapGestureRecognizer) {
 		// Only click if the finger stayed put; a moved finger was a cursor nudge, not a tap.
-		if cursorDidMoveThisTouch || suppressSingleFingerTap || clickHoldActive { return }
+		if cursorDidMoveThisTouch || suppressSingleFingerTap || clickHoldActive || WorkModeStore.shared.dragLockActive { return }
 		if SettingsHandler.cursorMode == .direct { return }
 		let location = gestureRecognizer.location(in: gestureRecognizer.view)
 		let adjustedLocation = contentView.convert(location, from: view)
 		touchController.onTap(typeOfTap: 1, location: adjustedLocation)
+		if WorkModeStore.shared.anyStickyModifierActive {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+				WorkModeStore.shared.consumeOneShotModifiers()
+			}
+		}
 		lastTapTime = CACurrentMediaTime()
 		lastTapScreen = gestureRecognizer.location(in: view)
 	}
@@ -1225,6 +1239,11 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 
 		let adjustedLocation = contentView.convert(location, from: view)
 		touchController.onTap(typeOfTap: 3, location: adjustedLocation)
+		if WorkModeStore.shared.anyStickyModifierActive {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+				WorkModeStore.shared.consumeOneShotModifiers()
+			}
+		}
 	}
 
 	@objc func handleThreeFinderTap(_ gestureRecognizer: UITapGestureRecognizer) {
@@ -1260,6 +1279,10 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 
 	func scrollViewDidZoom(_ scrollView: UIScrollView) {
 		// Centering is handled on cursor movement (updateImage) and at the end of a pinch.
+		let z = Double(scrollView.zoomScale)
+		if abs(WorkModeStore.shared.currentZoomScale - z) > 0.02 {
+			WorkModeStore.shared.currentZoomScale = z
+		}
 	}
 
 	func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
@@ -1289,7 +1312,8 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	func centerViewportOnCursorPos() {
 		guard scrollView.zoomScale > 1.0 else { return }
 		let zoom = scrollView.zoomScale
-		let bottomInset = keyboardVisible ? keyboardHeight : 0.0
+		let workDockInset: CGFloat = (WorkModeStore.shared.isActive && !WorkModeStore.shared.isCollapsed && WorkModeStore.shared.dockEdge == .bottom) ? 88.0 : 0.0
+		let bottomInset = max(keyboardVisible ? keyboardHeight : 0.0, workDockInset)
 		let visibleWidth = view.bounds.width
 		let visibleHeight = view.bounds.height - bottomInset
 		let cursorX = cursorContentPos.x * zoom
@@ -1343,7 +1367,42 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 			self.scrollView.contentOffset = .zero
 		}, completion: { _ in
 			self.positionCursorOverlay()
+			WorkModeStore.shared.currentZoomScale = 1.0
 		})
+	}
+
+	// Smart 1-Tap Cursor Zoom for Work Mode: 1.0x -> 2.4x -> 3.6x -> 1.0x
+	func cycleSmartZoom() {
+		let cur = scrollView.zoomScale
+		let next: CGFloat
+		if cur < 1.3 {
+			next = 2.4
+		} else if cur < 3.0 {
+			next = 3.6
+		} else {
+			next = 1.0
+		}
+		applySmartZoom(next)
+	}
+
+	func applySmartZoom(_ targetScale: CGFloat) {
+		let clamped = max(scrollView.minimumZoomScale, min(scrollView.maximumZoomScale, targetScale))
+		if clamped > 1.05 {
+			zoomEnabled = true
+		}
+		UIView.animate(withDuration: 0.22, animations: {
+			self.scrollView.zoomScale = clamped
+			if clamped <= 1.01 {
+				self.scrollView.contentOffset = .zero
+			} else {
+				self.centerViewportOnCursorPos()
+			}
+		}, completion: { _ in
+			self.updateRenderScale()
+			self.positionCursorOverlay()
+			WorkModeStore.shared.currentZoomScale = Double(self.scrollView.zoomScale)
+		})
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 	}
 
 }
