@@ -225,6 +225,20 @@ struct QuickTunePanel: View {
 					}
 
 					Button(action: {
+						store.onRequestPanicRelease?()
+						store.showBanner(L("gp.panicDone"), duration: 1.0)
+						UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+					}) {
+						Image(systemName: "arrow.counterclockwise.circle.fill")
+							.font(.system(size: 14, weight: .bold))
+							.foregroundColor(.orange)
+							.padding(.horizontal, 6)
+							.padding(.vertical, 4)
+							.background(Color.orange.opacity(0.18))
+							.cornerRadius(7)
+					}
+
+					Button(action: {
 						onOpenAllOptions()
 					}) {
 						Text(L("gp.optionsBtn"))
@@ -390,6 +404,42 @@ struct QuickTunePanel: View {
 								.foregroundColor(.white)
 								.frame(width: 36, alignment: .trailing)
 						}
+					}
+				}
+
+				// Row 4: Master Layout Scale (70% - 130%) for instant resize of all controls at once!
+				HStack(spacing: 6) {
+					Text(L("gp.masterScale"))
+						.font(.system(size: 11, weight: .medium))
+						.foregroundColor(.white.opacity(0.75))
+					Slider(
+						value: Binding(
+							get: { store.activeProfile.masterScale },
+							set: { val in
+								var p = store.activeProfile
+								p.masterScale = val
+								store.activeProfile = p
+							}
+						),
+						in: 0.70...1.30
+					)
+					.accentColor(accentCyan)
+					Text("\(Int(round(store.activeProfile.masterScale * 100)))%")
+						.font(.system(size: 11, weight: .bold))
+						.foregroundColor(.white)
+						.frame(width: 36, alignment: .trailing)
+					if abs(store.activeProfile.masterScale - 1.0) > 0.02 {
+						Button("100%") {
+							var p = store.activeProfile
+							p.masterScale = 1.0
+							store.activeProfile = p
+						}
+						.font(.system(size: 10, weight: .bold))
+						.foregroundColor(.black)
+						.padding(.horizontal, 6)
+						.padding(.vertical, 3)
+						.background(accentCyan)
+						.cornerRadius(5)
 					}
 				}
 			}

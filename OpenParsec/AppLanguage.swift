@@ -324,6 +324,10 @@ private enum AppStrings {
 		"gp.tabHudQol": "HUD & QoL",
 		"gp.tabProfiles": "Profiles",
 		"gp.searchAction": "Search action (e.g. RT, SPACE, GTA)...",
+		"gp.pedalAnalog": "Analog Pedal / Trigger Travel (0–100%)",
+		"gp.scopeZoom": "Optical Scope Zoom",
+		"gp.masterScale": "Master Scale",
+		"gp.panicDone": "All stuck keys & inputs reset",
 		// Work Mode (v5 Pro Work Studio)
 		"work.pillTitle": "Work",
 		"work.addTile": "Add Tile",
@@ -334,6 +338,9 @@ private enum AppStrings {
 		"work.nav": "Nav",
 		"work.navTitle": "Mini Keyboard & Arrows",
 		"work.jog": "Jog",
+		"work.snip": "Snip",
+		"work.snipTitle": "Quick Snippets & Clipboard",
+		"work.pastePhone": "Paste iPhone Clipboard to PC",
 		// Voice Dictation Bar
 		"dictate.title": "Voice Dictation & Text",
 		"dictate.placeholder": "Tap mic on keyboard to dictate or type RU/EN...",
@@ -473,6 +480,10 @@ private enum AppStrings {
 		"gp.tabHudQol": "HUD и QoL",
 		"gp.tabProfiles": "Профили",
 		"gp.searchAction": "Поиск действия (RT, SPACE, GTA)...",
+		"gp.pedalAnalog": "Аналоговый ход педали / триггера (0–100%)",
+		"gp.scopeZoom": "Оптический прицел (Scope Zoom)",
+		"gp.masterScale": "Общий масштаб",
+		"gp.panicDone": "Все залипшие клавиши сброшены",
 		// Work Mode (v5 Pro Work Studio)
 		"work.pillTitle": "Работа",
 		"work.addTile": "Кнопка",
@@ -483,6 +494,9 @@ private enum AppStrings {
 		"work.nav": "Клавиши",
 		"work.navTitle": "Мини-клавиатура и стрелки",
 		"work.jog": "Колесо",
+		"work.snip": "Буфер",
+		"work.snipTitle": "Сниппеты и буфер iPhone",
+		"work.pastePhone": "Вставить буфер iPhone на ПК",
 		// Voice Dictation Bar
 		"dictate.title": "Голосовой ввод и текст",
 		"dictate.placeholder": "Нажми микрофон на клавиатуре или пиши RU/EN...",

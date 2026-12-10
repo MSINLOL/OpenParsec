@@ -63,6 +63,43 @@ enum VirtualButtonBehavior: String, Codable, CaseIterable, Hashable {
 	}
 }
 
+enum VirtualTriggerTravelMode: String, Codable, CaseIterable, Hashable {
+	case slider
+	case smoothRamp
+	case dualGasBrake
+
+	var displayName: String {
+		switch self {
+		case .slider: return "Slider 0–100%"
+		case .smoothRamp: return "Smooth Ramp"
+		case .dualGasBrake: return "Gas / Brake"
+		}
+	}
+}
+
+enum VirtualTriggerCurve: String, Codable, CaseIterable, Hashable {
+	case linear
+	case softDrift
+	case sport
+
+	var displayName: String {
+		switch self {
+		case .linear: return "Linear"
+		case .softDrift: return "Soft / Drift"
+		case .sport: return "Sport"
+		}
+	}
+
+	func apply(to value: Double) -> Double {
+		let v = max(0.0, min(1.0, value))
+		switch self {
+		case .linear: return v
+		case .softDrift: return pow(v, 1.72)
+		case .sport: return pow(v, 0.68)
+		}
+	}
+}
+
 enum VirtualStickCurve: String, Codable, CaseIterable, Hashable {
 	case linear
 	case precision
@@ -264,6 +301,7 @@ enum VirtualControlAction: Codable, Hashable {
 	case cycleNextProfile
 	case holdProfileLayer(profileName: String)
 	case sniperSens(multiplier: Double)
+	case scopeZoom(zoom: Double, sensMultiplier: Double)
 	case toggleGyro
 	case recenterGyro
 
@@ -279,6 +317,7 @@ enum VirtualControlAction: Codable, Hashable {
 		case .cycleNextProfile: return "Cycle Next Profile"
 		case .holdProfileLayer(let name): return "Hold Layer → \(name)"
 		case .sniperSens(let mult): return String(format: "Sniper Aim (%.0f%%)", mult * 100)
+		case .scopeZoom(let zoom, _): return String(format: "Scope Zoom (%.1fx)", zoom)
 		case .toggleGyro: return "Toggle Gyroscope"
 		case .recenterGyro: return "Recenter Gyro"
 		}
@@ -296,6 +335,7 @@ enum VirtualControlAction: Codable, Hashable {
 		case .cycleNextProfile: return "NEXT"
 		case .holdProfileLayer(let name): return String(name.prefix(8))
 		case .sniperSens: return "FOCUS"
+		case .scopeZoom: return "SCOPE"
 		case .toggleGyro: return "GYRO"
 		case .recenterGyro: return "ZERO"
 		}
@@ -452,8 +492,18 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 	var behavior: VirtualButtonBehavior = .hold
 	var autoLockSeconds: Double = 1.2
 	var analogTriggerSlide: Bool = false
+	var triggerTravelMode: VirtualTriggerTravelMode = .slider
+	var triggerCurve: VirtualTriggerCurve = .linear
+	var triggerRampSeconds: Double = 0.85
+	var triggerHapticDetents: Bool = true
 	var turboEnabled: Bool = false
 	var turboHz: Double = 10.0
+
+	// Optical Scope Zoom on Hold (v6)
+	var scopeZoomOnHold: Bool = false
+	var scopeZoomScale: Double = 2.0
+	var scopeSensMultiplier: Double = 0.45
+	var scopeShowReticle: Bool = true
 
 	// Stick precision options
 	var floatingStick: Bool = true
@@ -549,8 +599,9 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 		}
 	}
 
-	func frame(in bounds: CGRect) -> CGRect {
-		let s = CGFloat(max(0.45, min(2.4, scale)))
+	func frame(in bounds: CGRect, masterScale: Double = 1.0) -> CGRect {
+		let ms = CGFloat(max(0.65, min(1.40, masterScale)))
+		let s = CGFloat(max(0.45, min(2.4, scale))) * ms
 		let ws = CGFloat(max(0.45, min(2.8, widthScale)))
 		let hs = CGFloat(max(0.45, min(2.8, heightScale)))
 		let w = baseSize.width * s * ws
@@ -558,6 +609,90 @@ struct VirtualControlItem: Identifiable, Codable, Equatable {
 		let cx = CGFloat(x) * bounds.width
 		let cy = CGFloat(y) * bounds.height
 		return CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
+	}
+
+	enum CodingKeys: String, CodingKey {
+		case id, kind, label, x, y, scale, widthScale, heightScale, opacity, action, shape, accentHex
+		case sfSymbol, fillHex, borderHex, textHex, borderWidth, cornerRadiusOverride, fontSizeScale, rotationDegrees, isPositionLocked
+		case longPressAction, longPressDelay, doubleTapAction
+		case behavior, autoLockSeconds, analogTriggerSlide, triggerTravelMode, triggerCurve, triggerRampSeconds, triggerHapticDetents, turboEnabled, turboHz
+		case scopeZoomOnHold, scopeZoomScale, scopeSensMultiplier, scopeShowReticle
+		case floatingStick, stickDeadzone, stickCurve, invertX, invertY, autoSprintEnabled, autoSprintThreshold
+		case dpadEightWay, dpadDeadzone
+		case trackpadMode, trackpadSensitivityX, trackpadSensitivityY, trackpadSmoothing, trackpadAcceleration, trackpadDeadzoneBoost, trackpadInvertY, trackpadTapAction
+		case radialSlices, radialAlwaysOpen, radialRadiusScale, radialCenterAction
+	}
+}
+
+extension VirtualControlItem {
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+		kind = try c.decode(VirtualControlKind.self, forKey: .kind)
+		label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+		x = try c.decode(Double.self, forKey: .x)
+		y = try c.decode(Double.self, forKey: .y)
+		scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
+		widthScale = try c.decodeIfPresent(Double.self, forKey: .widthScale) ?? 1.0
+		heightScale = try c.decodeIfPresent(Double.self, forKey: .heightScale) ?? 1.0
+		opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.80
+		action = try c.decodeIfPresent(VirtualControlAction.self, forKey: .action)
+		shape = try c.decodeIfPresent(VirtualButtonShape.self, forKey: .shape) ?? .circle
+		accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex)
+
+		sfSymbol = try c.decodeIfPresent(String.self, forKey: .sfSymbol)
+		fillHex = try c.decodeIfPresent(String.self, forKey: .fillHex)
+		borderHex = try c.decodeIfPresent(String.self, forKey: .borderHex)
+		textHex = try c.decodeIfPresent(String.self, forKey: .textHex)
+		borderWidth = try c.decodeIfPresent(Double.self, forKey: .borderWidth) ?? 1.9
+		cornerRadiusOverride = try c.decodeIfPresent(Double.self, forKey: .cornerRadiusOverride)
+		fontSizeScale = try c.decodeIfPresent(Double.self, forKey: .fontSizeScale) ?? 1.0
+		rotationDegrees = try c.decodeIfPresent(Double.self, forKey: .rotationDegrees) ?? 0.0
+		isPositionLocked = try c.decodeIfPresent(Bool.self, forKey: .isPositionLocked) ?? false
+
+		longPressAction = try c.decodeIfPresent(VirtualControlAction.self, forKey: .longPressAction)
+		longPressDelay = try c.decodeIfPresent(Double.self, forKey: .longPressDelay) ?? 0.40
+		doubleTapAction = try c.decodeIfPresent(VirtualControlAction.self, forKey: .doubleTapAction)
+
+		behavior = try c.decodeIfPresent(VirtualButtonBehavior.self, forKey: .behavior) ?? .hold
+		autoLockSeconds = try c.decodeIfPresent(Double.self, forKey: .autoLockSeconds) ?? 1.2
+		analogTriggerSlide = try c.decodeIfPresent(Bool.self, forKey: .analogTriggerSlide) ?? false
+		triggerTravelMode = try c.decodeIfPresent(VirtualTriggerTravelMode.self, forKey: .triggerTravelMode) ?? .slider
+		triggerCurve = try c.decodeIfPresent(VirtualTriggerCurve.self, forKey: .triggerCurve) ?? .linear
+		triggerRampSeconds = try c.decodeIfPresent(Double.self, forKey: .triggerRampSeconds) ?? 0.85
+		triggerHapticDetents = try c.decodeIfPresent(Bool.self, forKey: .triggerHapticDetents) ?? true
+		turboEnabled = try c.decodeIfPresent(Bool.self, forKey: .turboEnabled) ?? false
+		turboHz = try c.decodeIfPresent(Double.self, forKey: .turboHz) ?? 10.0
+
+		scopeZoomOnHold = try c.decodeIfPresent(Bool.self, forKey: .scopeZoomOnHold) ?? false
+		scopeZoomScale = try c.decodeIfPresent(Double.self, forKey: .scopeZoomScale) ?? 2.0
+		scopeSensMultiplier = try c.decodeIfPresent(Double.self, forKey: .scopeSensMultiplier) ?? 0.45
+		scopeShowReticle = try c.decodeIfPresent(Bool.self, forKey: .scopeShowReticle) ?? true
+
+		floatingStick = try c.decodeIfPresent(Bool.self, forKey: .floatingStick) ?? true
+		stickDeadzone = try c.decodeIfPresent(Double.self, forKey: .stickDeadzone) ?? 0.08
+		stickCurve = try c.decodeIfPresent(VirtualStickCurve.self, forKey: .stickCurve) ?? .linear
+		invertX = try c.decodeIfPresent(Bool.self, forKey: .invertX) ?? false
+		invertY = try c.decodeIfPresent(Bool.self, forKey: .invertY) ?? false
+		autoSprintEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoSprintEnabled) ?? false
+		autoSprintThreshold = try c.decodeIfPresent(Double.self, forKey: .autoSprintThreshold) ?? 0.90
+
+		dpadEightWay = try c.decodeIfPresent(Bool.self, forKey: .dpadEightWay) ?? true
+		dpadDeadzone = try c.decodeIfPresent(Double.self, forKey: .dpadDeadzone) ?? 0.20
+
+		trackpadMode = try c.decodeIfPresent(VirtualTrackpadMode.self, forKey: .trackpadMode) ?? .rightStick
+		trackpadSensitivityX = try c.decodeIfPresent(Double.self, forKey: .trackpadSensitivityX) ?? 2.4
+		trackpadSensitivityY = try c.decodeIfPresent(Double.self, forKey: .trackpadSensitivityY) ?? 2.0
+		trackpadSmoothing = try c.decodeIfPresent(Double.self, forKey: .trackpadSmoothing) ?? 0.35
+		trackpadAcceleration = try c.decodeIfPresent(Double.self, forKey: .trackpadAcceleration) ?? 0.30
+		trackpadDeadzoneBoost = try c.decodeIfPresent(Double.self, forKey: .trackpadDeadzoneBoost) ?? 0.18
+		trackpadInvertY = try c.decodeIfPresent(Bool.self, forKey: .trackpadInvertY) ?? false
+		trackpadTapAction = try c.decodeIfPresent(VirtualControlAction.self, forKey: .trackpadTapAction)
+
+		radialSlices = try c.decodeIfPresent([VirtualRadialSlice].self, forKey: .radialSlices) ?? []
+		radialAlwaysOpen = try c.decodeIfPresent(Bool.self, forKey: .radialAlwaysOpen) ?? false
+		radialRadiusScale = try c.decodeIfPresent(Double.self, forKey: .radialRadiusScale) ?? 1.0
+		radialCenterAction = try c.decodeIfPresent(VirtualControlAction.self, forKey: .radialCenterAction)
 	}
 }
 
@@ -568,6 +703,7 @@ struct VirtualGamepadProfile: Identifiable, Codable, Equatable {
 	var name: String
 	var theme: VirtualGamepadTheme = .glassPro
 	var globalOpacity: Double = 0.82
+	var masterScale: Double = 1.0
 	var hapticsEnabled: Bool = true
 	var emptyTouchMode: VirtualEmptyTouchMode = .passThroughMouse
 	var emptyTouchAim: VirtualTouchAimConfig = VirtualTouchAimConfig()
@@ -580,6 +716,32 @@ struct VirtualGamepadProfile: Identifiable, Codable, Equatable {
 	var autoFadeOpacity: Double = 0.22
 
 	var controls: [VirtualControlItem]
+
+	enum CodingKeys: String, CodingKey {
+		case id, name, theme, globalOpacity, masterScale, hapticsEnabled
+		case emptyTouchMode, emptyTouchAim, gyro, snapToGrid
+		case autoFadeEnabled, autoFadeDelay, autoFadeOpacity, controls
+	}
+}
+
+extension VirtualGamepadProfile {
+	init(from decoder: Decoder) throws {
+		let c = try decoder.container(keyedBy: CodingKeys.self)
+		id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+		name = try c.decode(String.self, forKey: .name)
+		theme = try c.decodeIfPresent(VirtualGamepadTheme.self, forKey: .theme) ?? .glassPro
+		globalOpacity = try c.decodeIfPresent(Double.self, forKey: .globalOpacity) ?? 0.82
+		masterScale = try c.decodeIfPresent(Double.self, forKey: .masterScale) ?? 1.0
+		hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
+		emptyTouchMode = try c.decodeIfPresent(VirtualEmptyTouchMode.self, forKey: .emptyTouchMode) ?? .passThroughMouse
+		emptyTouchAim = try c.decodeIfPresent(VirtualTouchAimConfig.self, forKey: .emptyTouchAim) ?? VirtualTouchAimConfig()
+		gyro = try c.decodeIfPresent(VirtualGyroConfig.self, forKey: .gyro) ?? VirtualGyroConfig()
+		snapToGrid = try c.decodeIfPresent(Bool.self, forKey: .snapToGrid) ?? true
+		autoFadeEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoFadeEnabled) ?? false
+		autoFadeDelay = try c.decodeIfPresent(Double.self, forKey: .autoFadeDelay) ?? 3.0
+		autoFadeOpacity = try c.decodeIfPresent(Double.self, forKey: .autoFadeOpacity) ?? 0.22
+		controls = try c.decodeIfPresent([VirtualControlItem].self, forKey: .controls) ?? []
+	}
 }
 
 // MARK: - Global HUD & Shake Settings
@@ -743,20 +905,20 @@ enum VirtualGamepadPresets {
 				VirtualControlItem(kind: .button, label: "RB", x: 0.78, y: 0.15, scale: 0.94, action: .gamepadButton(.rb), shape: .pill),
 				VirtualControlItem(kind: .button, label: "RT", x: 0.89, y: 0.15, scale: 1.04, action: .gamepadTrigger(.rt), shape: .pill, accentHex: "#FF453A", behavior: .swipeLock, analogTriggerSlide: true),
 
-				// Left Side: D-Pad (Phone/Radio/Switch), Left Stick (Auto-Sprint), L3, Gyro Toggle
+				// Left Side: D-Pad (Phone/Radio/Switch), Left Stick (no auto-sprint so driving nitro/horn isn't ruined!), L3, Gyro Toggle
 				VirtualControlItem(kind: .dpad(.gamepad), label: "DPAD", x: 0.13, y: 0.41, scale: 0.82),
-				VirtualControlItem(kind: .thumbstick(.leftStick), label: "L", x: 0.15, y: 0.74, scale: 1.04, floatingStick: true, autoSprintEnabled: true, autoSprintThreshold: 0.92),
+				VirtualControlItem(kind: .thumbstick(.leftStick), label: "L", x: 0.15, y: 0.74, scale: 1.04, floatingStick: true, autoSprintEnabled: false),
 				VirtualControlItem(kind: .button, label: "L3", x: 0.27, y: 0.86, scale: 0.78, action: .gamepadButton(.l3), shape: .circle),
 				VirtualControlItem(kind: .button, label: "GYRO", x: 0.26, y: 0.34, scale: 0.78, action: .toggleGyro, shape: .pill, accentHex: "#5AC8FA", sfSymbol: "gyroscope", longPressAction: .recenterGyro, longPressDelay: 0.35),
 
-				// Right Side: Full Face Buttons (Y/X/B/A), Right Stick, R3, Focus Slow-Aim
+				// Right Side: Full Face Buttons (Y/X/B/A), Right Stick, R3, Optical Scope Zoom
 				VirtualControlItem(kind: .button, label: "Y", x: 0.85, y: 0.35, scale: 0.94, action: .gamepadButton(.y), shape: .circle, accentHex: "#FFD60A", longPressAction: .switchProfile(profileName: "GTA 6: Driving"), longPressDelay: 0.40),
 				VirtualControlItem(kind: .button, label: "X", x: 0.78, y: 0.47, scale: 0.94, action: .gamepadButton(.x), shape: .circle, accentHex: "#0A84FF"),
 				VirtualControlItem(kind: .button, label: "B", x: 0.92, y: 0.47, scale: 0.94, action: .gamepadButton(.b), shape: .circle, accentHex: "#FF453A"),
 				VirtualControlItem(kind: .button, label: "A", x: 0.85, y: 0.59, scale: 0.98, action: .gamepadButton(.a), shape: .circle, accentHex: "#34C759"),
 				VirtualControlItem(kind: .thumbstick(.rightStick), label: "R", x: 0.76, y: 0.79, scale: 0.92, floatingStick: true, stickCurve: .precision),
 				VirtualControlItem(kind: .button, label: "R3", x: 0.64, y: 0.86, scale: 0.78, action: .gamepadButton(.r3), shape: .circle),
-				VirtualControlItem(kind: .button, label: "FOCUS", x: 0.69, y: 0.35, scale: 0.78, action: .sniperSens(multiplier: 0.45), shape: .ring, accentHex: "#5AC8FA", sfSymbol: "scope")
+				VirtualControlItem(kind: .button, label: "SCOPE", x: 0.69, y: 0.35, scale: 0.78, action: .scopeZoom(zoom: 2.0, sensMultiplier: 0.45), shape: .ring, accentHex: "#5AC8FA", sfSymbol: "scope")
 			]
 		)
 	}
@@ -840,9 +1002,9 @@ enum VirtualGamepadPresets {
 				VirtualControlItem(kind: .button, label: "LIGHT", x: 0.22, y: 0.43, scale: 0.84, action: .gamepadButton(.dpadRight), shape: .circle, sfSymbol: "lightbulb.fill"),
 				VirtualControlItem(kind: .thumbstick(.leftStick), label: "STEER", x: 0.16, y: 0.74, scale: 1.12, floatingStick: true),
 
-				// Right Side: Tall Analog Gas & Brake Pedals + Handbrake + Exit Car + Cam/Rear/Pause
-				VirtualControlItem(kind: .button, label: "BRAKE", x: 0.79, y: 0.72, scale: 1.05, action: .gamepadTrigger(.lt), shape: .pedal, accentHex: "#FF453A", behavior: .hold, analogTriggerSlide: true),
-				VirtualControlItem(kind: .button, label: "GAS", x: 0.90, y: 0.70, scale: 1.12, action: .gamepadTrigger(.rt), shape: .pedal, accentHex: "#34C759", behavior: .swipeLock, analogTriggerSlide: true),
+				// Right Side: Tall Analog Gas & Brake Pedals (Soft/Drift Curve + Cruise Control + Haptic Detents!) + Handbrake + Exit Car
+				VirtualControlItem(kind: .button, label: "BRAKE", x: 0.79, y: 0.72, scale: 1.05, action: .gamepadTrigger(.lt), shape: .pedal, accentHex: "#FF453A", behavior: .hold, analogTriggerSlide: true, triggerTravelMode: .slider, triggerCurve: .softDrift, triggerHapticDetents: true),
+				VirtualControlItem(kind: .button, label: "GAS", x: 0.90, y: 0.70, scale: 1.12, action: .gamepadTrigger(.rt), shape: .pedal, accentHex: "#34C759", behavior: .swipeLock, analogTriggerSlide: true, triggerTravelMode: .slider, triggerCurve: .softDrift, triggerHapticDetents: true),
 				VirtualControlItem(kind: .button, label: "DRIFT", x: 0.76, y: 0.36, scale: 0.96, action: .gamepadButton(.rb), shape: .circle, accentHex: "#FF9F0A", sfSymbol: "hand.raised.fill"),
 				VirtualControlItem(kind: .button, label: "EXIT", x: 0.89, y: 0.36, scale: 0.96, action: .gamepadButton(.y), shape: .circle, accentHex: "#FFD60A", sfSymbol: "figure.walk", longPressAction: .switchProfile(profileName: "GTA 6: On-Foot"), longPressDelay: 0.38),
 				VirtualControlItem(kind: .button, label: "CAM", x: 0.76, y: 0.18, scale: 0.84, action: .gamepadButton(.back), shape: .pill, sfSymbol: "camera.fill"),
@@ -872,7 +1034,7 @@ enum VirtualGamepadPresets {
 				VirtualControlItem(kind: .button, label: "HOME", x: 0.50, y: 0.12, scale: 0.74, action: .gamepadButton(.guide), shape: .circle, accentHex: "#7D7AFF"),
 				VirtualControlItem(kind: .button, label: "START", x: 0.59, y: 0.12, scale: 0.78, action: .gamepadButton(.start), shape: .pill),
 
-				VirtualControlItem(kind: .thumbstick(.leftStick), label: "L", x: 0.15, y: 0.72, scale: 1.02, floatingStick: true, autoSprintEnabled: true, autoSprintThreshold: 0.92),
+				VirtualControlItem(kind: .thumbstick(.leftStick), label: "L", x: 0.15, y: 0.72, scale: 1.02, floatingStick: true, autoSprintEnabled: false),
 				VirtualControlItem(kind: .dpad(.gamepad), label: "DPAD", x: 0.14, y: 0.41, scale: 0.84),
 				VirtualControlItem(kind: .button, label: "L3", x: 0.27, y: 0.86, scale: 0.78, action: .gamepadButton(.l3), shape: .circle),
 
@@ -905,9 +1067,9 @@ enum VirtualGamepadPresets {
 			gyro: VirtualGyroConfig(enabled: true, target: .leftStickSteer, activation: .always, sensitivityX: 1.0, sensitivityY: 1.0, deadzone: 0.04, maxSteerAngleDegrees: 36.0),
 			snapToGrid: true,
 			controls: [
-				VirtualControlItem(kind: .thumbstick(.leftStick), label: "STEER", x: 0.16, y: 0.72, scale: 1.05, floatingStick: true),
-				VirtualControlItem(kind: .button, label: "BRAKE", x: 0.78, y: 0.72, scale: 1.05, action: .gamepadTrigger(.lt), shape: .pedal, accentHex: "#FF453A", behavior: .hold, analogTriggerSlide: true),
-				VirtualControlItem(kind: .button, label: "GAS", x: 0.90, y: 0.70, scale: 1.12, action: .gamepadTrigger(.rt), shape: .pedal, accentHex: "#34C759", behavior: .swipeLock, analogTriggerSlide: true),
+				VirtualControlItem(kind: .thumbstick(.leftStick), label: "STEER", x: 0.16, y: 0.72, scale: 1.05, floatingStick: true, autoSprintEnabled: false),
+				VirtualControlItem(kind: .button, label: "BRAKE", x: 0.78, y: 0.72, scale: 1.05, action: .gamepadTrigger(.lt), shape: .pedal, accentHex: "#FF453A", behavior: .hold, analogTriggerSlide: true, triggerTravelMode: .slider, triggerCurve: .softDrift, triggerHapticDetents: true),
+				VirtualControlItem(kind: .button, label: "GAS", x: 0.90, y: 0.70, scale: 1.12, action: .gamepadTrigger(.rt), shape: .pedal, accentHex: "#34C759", behavior: .swipeLock, analogTriggerSlide: true, triggerTravelMode: .slider, triggerCurve: .softDrift, triggerHapticDetents: true),
 				VirtualControlItem(kind: .button, label: "DRIFT", x: 0.77, y: 0.36, scale: 0.98, action: .gamepadButton(.a), shape: .circle, accentHex: "#FF9F0A"),
 				VirtualControlItem(kind: .button, label: "NITRO", x: 0.89, y: 0.36, scale: 0.98, action: .gamepadButton(.b), shape: .circle, accentHex: "#0A84FF"),
 				VirtualControlItem(kind: .button, label: "GEAR -", x: 0.12, y: 0.22, scale: 0.90, action: .gamepadButton(.lb), shape: .pill),
@@ -1032,10 +1194,16 @@ final class VirtualGamepadStore: ObservableObject {
 	}
 	@Published var selectedControlId: UUID? = nil
 
-	// Live Gameplay Modifiers & Switch Banner (v4)
+	// Live Gameplay Modifiers & Switch Banner (v4 / v6)
 	@Published var activeSwitchBanner: String? = nil
 	@Published var activeSensitivityMultiplier: Double = 1.0
+	@Published var activeScopeZoom: Double = 1.0
+	@Published var activeScopeReticle: Bool = false
 	@Published var copiedStyle: VirtualControlStyle? = nil
+
+	// Callbacks hooked by ParsecView / ParsecViewController
+	var onScopeZoomChanged: ((Double) -> Void)?
+	var onRequestPanicRelease: (() -> Void)?
 
 	// Temporary Hold-Layer (Steam Input Mode Shift)
 	private var holdLayerReturnProfileId: UUID? = nil
@@ -1385,9 +1553,23 @@ final class VirtualGamepadStore: ObservableObject {
 
 	private func load() {
 		if let data = UserDefaults.standard.data(forKey: profilesKey),
-		   let decoded = try? JSONDecoder().decode([VirtualGamepadProfile].self, from: data),
+		   var decoded = try? JSONDecoder().decode([VirtualGamepadProfile].self, from: data),
 		   !decoded.isEmpty {
+			// v6 Migration: ensure Driving / Racing presets never have auto-sprint enabled (avoids ruining nitro/horn!)
+			var didMigrate = false
+			for pi in decoded.indices {
+				let lower = decoded[pi].name.lowercased()
+				if lower.contains("driving") || lower.contains("racing") {
+					for ci in decoded[pi].controls.indices {
+						if case .thumbstick = decoded[pi].controls[ci].kind, decoded[pi].controls[ci].autoSprintEnabled {
+							decoded[pi].controls[ci].autoSprintEnabled = false
+							didMigrate = true
+						}
+					}
+				}
+			}
 			profiles = decoded
+			if didMigrate { save() }
 		} else {
 			profiles = VirtualGamepadPresets.makeAllDefaults()
 			save()

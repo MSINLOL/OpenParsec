@@ -1405,6 +1405,24 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 	}
 
+	// Optical Scope Zoom for Gaming: smoothly zooms dead-center of the screen while held!
+	func setScopeZoom(_ targetScale: CGFloat) {
+		let clamped = max(scrollView.minimumZoomScale, min(scrollView.maximumZoomScale, targetScale))
+		UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: {
+			self.scrollView.zoomScale = clamped
+			if clamped <= 1.01 {
+				self.scrollView.contentOffset = .zero
+			} else {
+				let maxX = max(0, self.scrollView.contentSize.width - self.scrollView.bounds.width)
+				let maxY = max(0, self.scrollView.contentSize.height - self.scrollView.bounds.height)
+				self.scrollView.contentOffset = CGPoint(x: maxX * 0.5, y: maxY * 0.5)
+			}
+		}, completion: { _ in
+			self.updateRenderScale()
+			self.positionCursorOverlay()
+		})
+	}
+
 }
 
 extension ParsecViewController: UIPointerInteractionDelegate {

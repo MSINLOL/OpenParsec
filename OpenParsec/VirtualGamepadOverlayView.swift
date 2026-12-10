@@ -85,11 +85,15 @@ final class VirtualGamepadOverlayView: UIView {
 		var activeWASD: Set<UInt32> = []
 		var autoSprintActive: Bool = false
 		var didMoveTrackpad: Bool = false
-		var analogValue: Double = 1.0
+		var analogValue: Double = 0.0 // 0...1 for single trigger; -1...+1 for dualGasBrake
+		var isDualPedal: Bool = false
+		var isRampTrigger: Bool = false
+		var lastDetentBucket: Int = 0
 		var didSwipeLockThisTouch: Bool = false
 		var didFireLongPress: Bool = false
 		var isHoldLayerTouch: Bool = false
 		var isSniperTouch: Bool = false
+		var isScopeTouch: Bool = false
 		var radialSelectedIndex: Int? = nil
 		var radialCenterHeld: Bool = false
 		var radialCenter: CGPoint = .zero
@@ -113,6 +117,7 @@ final class VirtualGamepadOverlayView: UIView {
 
 	private var activeTouches: [ObjectIdentifier: ActiveTouchState] = [:]
 	private var lockedControlIds: Set<UUID> = []
+	private var lockedAnalogValues: [UUID: Double] = [:]
 
 	// Multi-action timers (Long-Press, Auto-Hold-Lock, Double-Tap) + Timed Macros
 	private var longPressWorkItems: [ObjectIdentifier: DispatchWorkItem] = [:]
@@ -259,8 +264,33 @@ final class VirtualGamepadOverlayView: UIView {
 	}
 
 	@objc private func onProgressTick() {
-		let anyProgress = activeTouches.values.contains { $0.holdProgressTarget > 0 && !$0.didFireLongPress && !$0.didSwipeLockThisTouch }
-		if !anyProgress {
+		let now = CACurrentMediaTime()
+		let profile = store.activeProfile
+		var needsContinue = false
+
+		for (tid, var st) in activeTouches {
+			if st.holdProgressTarget > 0 && !st.didFireLongPress && !st.didSwipeLockThisTouch {
+				needsContinue = true
+			}
+			if st.isRampTrigger,
+			   case .control(let cid, _) = st.role,
+			   !lockedControlIds.contains(cid),
+			   let item = profile.controls.first(where: { $0.id == cid }),
+			   case .gamepadTrigger(let side) = item.action {
+				let duration = max(0.20, min(3.0, item.triggerRampSeconds))
+				let linearProgress = max(0.0, min(1.0, (now - st.startTime) / duration))
+				let curved = item.triggerCurve.apply(to: linearProgress)
+				st.analogValue = curved
+				applyPedalHapticDetents(item: item, level: curved, state: &st, haptics: profile.hapticsEnabled)
+				activeTouches[tid] = st
+				sendAnalogTrigger(side, value: curved)
+				if linearProgress < 1.0 {
+					needsContinue = true
+				}
+			}
+		}
+
+		if !needsContinue {
 			stopProgressLink()
 		}
 		setNeedsDisplay()
@@ -316,8 +346,12 @@ final class VirtualGamepadOverlayView: UIView {
 		return CGPoint(x: center.x + dx * c - dy * s, y: center.y + dx * s + dy * c)
 	}
 
+	private func controlFrame(_ item: VirtualControlItem) -> CGRect {
+		return item.frame(in: bounds, masterScale: store.activeProfile.masterScale)
+	}
+
 	private func resizeHandleCenter(for item: VirtualControlItem) -> CGPoint {
-		let f = item.frame(in: bounds).insetBy(dx: -5, dy: -5)
+		let f = controlFrame(item).insetBy(dx: -5, dy: -5)
 		return CGPoint(x: f.maxX, y: f.maxY)
 	}
 
@@ -333,7 +367,7 @@ final class VirtualGamepadOverlayView: UIView {
 	private func hitControl(at point: CGPoint) -> VirtualControlItem? {
 		let controls = store.activeProfile.controls
 		for item in controls.reversed() {
-			let rect = item.frame(in: bounds)
+			let rect = controlFrame(item)
 			let center = CGPoint(x: rect.midX, y: rect.midY)
 			let localPt = unrotatePoint(point, around: center, degrees: item.rotationDegrees)
 
@@ -432,7 +466,7 @@ final class VirtualGamepadOverlayView: UIView {
 			let now = CACurrentMediaTime()
 
 			if let item = hitControl(at: pt) {
-				let rect = item.frame(in: bounds)
+				let rect = controlFrame(item)
 				let rectCenter = CGPoint(x: rect.midX, y: rect.midY)
 
 				var state = ActiveTouchState(
@@ -512,18 +546,19 @@ final class VirtualGamepadOverlayView: UIView {
 							activeTouches[tid] = state
 							continue
 
-						case .sniperSens(let mult):
+						case .sniperSens:
 							state.isSniperTouch = true
 							if item.behavior == .toggle {
-								if lockedControlIds.contains(item.id) {
-									lockedControlIds.remove(item.id)
-									store.activeSensitivityMultiplier = 1.0
-								} else {
-									lockedControlIds.insert(item.id)
-									store.activeSensitivityMultiplier = max(0.15, min(0.95, mult))
-								}
-							} else {
-								store.activeSensitivityMultiplier = max(0.15, min(0.95, mult))
+								if lockedControlIds.contains(item.id) { lockedControlIds.remove(item.id) }
+								else { lockedControlIds.insert(item.id) }
+							}
+							if haptics { impactLight.impactOccurred() }
+
+						case .scopeZoom:
+							state.isScopeTouch = true
+							if item.behavior == .toggle {
+								if lockedControlIds.contains(item.id) { lockedControlIds.remove(item.id) }
+								else { lockedControlIds.insert(item.id) }
 							}
 							if haptics { impactLight.impactOccurred() }
 
@@ -532,44 +567,90 @@ final class VirtualGamepadOverlayView: UIView {
 							if haptics { impactLight.impactOccurred() }
 
 						default:
+							if item.scopeZoomOnHold {
+								state.isScopeTouch = true
+							}
+							let isAnalogPedal: Bool = {
+								if !item.analogTriggerSlide { return false }
+								if case .gamepadTrigger = action { return true }
+								return item.triggerTravelMode == .dualGasBrake
+							}()
+
 							if item.behavior == .toggle {
 								if lockedControlIds.contains(item.id) {
 									lockedControlIds.remove(item.id)
+									lockedAnalogValues.removeValue(forKey: item.id)
 									stopTurbo(for: item.id, action: action)
-									sendAction(action, pressed: false)
+									if isAnalogPedal && item.triggerTravelMode == .dualGasBrake {
+										sendAnalogTrigger(.lt, value: 0)
+										sendAnalogTrigger(.rt, value: 0)
+									} else {
+										sendAction(action, pressed: false)
+									}
 								} else {
 									lockedControlIds.insert(item.id)
-									if item.turboEnabled { startTurbo(for: item, action: action) }
-									else { sendAction(action, pressed: true) }
+									if isAnalogPedal {
+										let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: true)
+										state.analogValue = val
+										lockedAnalogValues[item.id] = val
+										dispatchAnalogPedal(item: item, action: action, signedValue: val)
+									} else if item.turboEnabled {
+										startTurbo(for: item, action: action)
+									} else {
+										sendAction(action, pressed: true)
+									}
 								}
 							} else {
 								if lockedControlIds.contains(item.id) {
 									lockedControlIds.remove(item.id)
+									lockedAnalogValues.removeValue(forKey: item.id)
 									state.didSwipeLockThisTouch = true
 									stopTurbo(for: item.id, action: action)
-									sendAction(action, pressed: false)
+									if isAnalogPedal && item.triggerTravelMode == .dualGasBrake {
+										sendAnalogTrigger(.lt, value: 0)
+										sendAnalogTrigger(.rt, value: 0)
+									} else {
+										sendAction(action, pressed: false)
+									}
 								} else {
 									if item.turboEnabled {
 										startTurbo(for: item, action: action)
-									} else if case .gamepadTrigger(let side) = action, item.analogTriggerSlide {
-										let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: true)
-										state.analogValue = val
-										sendAnalogTrigger(side, value: val)
+									} else if isAnalogPedal {
+										state.isDualPedal = (item.triggerTravelMode == .dualGasBrake)
+										if item.triggerTravelMode == .smoothRamp {
+											state.isRampTrigger = true
+											state.analogValue = 0.02
+											dispatchAnalogPedal(item: item, action: action, signedValue: 0.02)
+											startProgressLinkIfNeeded()
+										} else {
+											let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: true)
+											state.analogValue = val
+											applyPedalHapticDetents(item: item, level: abs(val), state: &state, haptics: haptics)
+											dispatchAnalogPedal(item: item, action: action, signedValue: val)
+										}
 									} else {
 										sendAction(action, pressed: true)
 									}
 
-									// Gameplay Auto-Hold-Lock (hold for autoLockSeconds -> locks ON!)
+									// Gameplay Auto-Hold-Lock (hold for autoLockSeconds -> locks ON at current pedal %!)
 									if item.behavior == .autoHoldLock {
 										let lockSec = max(0.45, min(3.0, item.autoLockSeconds))
 										state.holdProgressTarget = lockSec
 										let lockWork = DispatchWorkItem { [weak self] in
 											guard let self = self, var st = self.activeTouches[tid] else { return }
 											self.lockedControlIds.insert(item.id)
+											if isAnalogPedal {
+												let cruiseVal = abs(st.analogValue) < 0.05 ? 0.20 : st.analogValue
+												st.analogValue = cruiseVal
+												self.lockedAnalogValues[item.id] = cruiseVal
+												self.dispatchAnalogPedal(item: item, action: action, signedValue: cruiseVal)
+												self.store.showBanner("🔒 \(item.label) \(Int(round(abs(cruiseVal) * 100)))%", duration: 0.85)
+											} else {
+												self.store.showBanner("🔒 \(item.label) Locked", duration: 0.75)
+											}
 											st.didSwipeLockThisTouch = true
 											self.activeTouches[tid] = st
 											if self.store.activeProfile.hapticsEnabled { self.impactMedium.impactOccurred() }
-											self.store.showBanner("🔒 \(item.label) Locked", duration: 0.75)
 											self.setNeedsDisplay()
 										}
 										autoLockWorkItems[tid] = lockWork
@@ -770,16 +851,45 @@ final class VirtualGamepadOverlayView: UIView {
 
 			case .control(let controlId, _):
 				guard let item = profile.controls.first(where: { $0.id == controlId }) else { continue }
-				let rect = item.frame(in: bounds)
+				let rect = controlFrame(item)
 
 				switch item.kind {
 				case .button:
 					guard let action = item.action else { break }
+					let isAnalogPedal: Bool = {
+						if !item.analogTriggerSlide { return false }
+						if case .gamepadTrigger = action { return true }
+						return item.triggerTravelMode == .dualGasBrake
+					}()
+
+					if !lockedControlIds.contains(item.id),
+					   isAnalogPedal,
+					   item.triggerTravelMode != .smoothRamp {
+						let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: false)
+						state.analogValue = val
+						applyPedalHapticDetents(item: item, level: abs(val), state: &state, haptics: haptics)
+						dispatchAnalogPedal(item: item, action: action, signedValue: val)
+					}
+
 					if item.behavior == .swipeLock && !state.didSwipeLockThisTouch && !lockedControlIds.contains(item.id) {
-						if state.startPoint.y - pt.y >= 30 {
+						let shouldLock: Bool
+						if isAnalogPedal && item.triggerTravelMode != .smoothRamp {
+							// On analog slider pedals, swipe SIDEWAYS (>34pt) or past top edge to cruise-lock at CURRENT %!
+							shouldLock = abs(pt.x - state.startPoint.x) >= 34 || (rect.minY - pt.y) >= 24
+						} else {
+							shouldLock = (state.startPoint.y - pt.y) >= 30
+						}
+
+						if shouldLock {
 							lockedControlIds.insert(item.id)
 							state.didSwipeLockThisTouch = true
-							if case .gamepadTrigger(let side) = action {
+							if isAnalogPedal {
+								let cruiseVal = abs(state.analogValue) < 0.05 ? 0.25 : state.analogValue
+								state.analogValue = cruiseVal
+								lockedAnalogValues[item.id] = cruiseVal
+								dispatchAnalogPedal(item: item, action: action, signedValue: cruiseVal)
+								store.showBanner("🔒 \(item.label) \(Int(round(abs(cruiseVal) * 100)))%", duration: 0.85)
+							} else if case .gamepadTrigger(let side) = action {
 								state.analogValue = 1.0
 								sendAnalogTrigger(side, value: 1.0)
 							} else {
@@ -787,13 +897,6 @@ final class VirtualGamepadOverlayView: UIView {
 							}
 							if haptics { impactMedium.impactOccurred() }
 						}
-					}
-					if !lockedControlIds.contains(item.id),
-					   case .gamepadTrigger(let side) = action,
-					   item.analogTriggerSlide {
-						let val = computeAnalogTriggerValue(item: item, rect: rect, point: pt, isInitialTouch: false)
-						state.analogValue = val
-						sendAnalogTrigger(side, value: val)
 					}
 
 				case .thumbstick(let mode):
@@ -910,11 +1013,7 @@ final class VirtualGamepadOverlayView: UIView {
 				let item = profile.controls.first(where: { $0.id == controlId })
 				switch kind {
 				case .button:
-					if state.isSniperTouch {
-						if let item = item, !lockedControlIds.contains(item.id) {
-							store.activeSensitivityMultiplier = 1.0
-						}
-					} else if let item = item, let action = item.action {
+					if let item = item, let action = item.action {
 						if !lockedControlIds.contains(item.id) && !state.didSwipeLockThisTouch {
 							let stillHeld = activeTouches.values.contains {
 								if case .control(let cid, _) = $0.role { return cid == controlId }
@@ -922,7 +1021,12 @@ final class VirtualGamepadOverlayView: UIView {
 							}
 							if !stillHeld {
 								stopTurbo(for: item.id, action: action)
-								sendAction(action, pressed: false)
+								if state.isDualPedal {
+									sendAnalogTrigger(.lt, value: 0.0)
+									sendAnalogTrigger(.rt, value: 0.0)
+								} else if !state.isSniperTouch && !(caseScopeZoom(action)) {
+									sendAction(action, pressed: false)
+								}
 							}
 						}
 					}
@@ -1002,17 +1106,131 @@ final class VirtualGamepadOverlayView: UIView {
 		macroWorkItems.removeAll()
 	}
 
-	// MARK: - Analog Trigger Helper
+	// MARK: - Analog Trigger & Pedal Physics Engine (v6)
+
+	private func caseScopeZoom(_ action: VirtualControlAction) -> Bool {
+		if case .scopeZoom = action { return true }
+		return false
+	}
 
 	private func computeAnalogTriggerValue(item: VirtualControlItem, rect: CGRect, point: CGPoint, isInitialTouch: Bool) -> Double {
+		let center = CGPoint(x: rect.midX, y: rect.midY)
+		let localPt = unrotatePoint(point, around: center, degrees: item.rotationDegrees)
+
+		if item.triggerTravelMode == .dualGasBrake {
+			// Center deadzone = 0%; slide UP = +0...1 (RT Gas), slide DOWN = -0...-1 (LT Brake)
+			let halfH = max(12.0, rect.height * 0.44)
+			let rawSigned = Double((center.y - localPt.y) / halfH)
+			let dz = 0.11
+			let mag = abs(rawSigned)
+			if mag <= dz { return 0.0 }
+			let rescaled = min(1.0, (mag - dz) / (1.0 - dz))
+			let curved = item.triggerCurve.apply(to: rescaled)
+			return rawSigned >= 0 ? curved : -curved
+		}
+
 		if item.shape == .pedal {
-			let progress = Double((rect.maxY - point.y) / max(1, rect.height))
-			return max(0.15, min(1.0, progress))
+			// Full 0%..100% linear travel from bottom of pedal to top (with clean 6% bottom/top snap zones)
+			let raw = Double((rect.maxY - localPt.y) / max(1, rect.height))
+			let normalized = max(0.0, min(1.0, (raw - 0.06) / 0.88))
+			return item.triggerCurve.apply(to: normalized)
 		} else {
-			if isInitialTouch { return 1.0 }
-			let downShift = Double(max(0, point.y - rect.midY))
-			let range = Double(max(40, rect.height * 1.4))
-			return max(0.15, min(1.0, 1.0 - (downShift / range)))
+			if isInitialTouch {
+				if rect.height >= 72 {
+					let raw = Double((rect.maxY - localPt.y) / max(1, rect.height))
+					let normalized = max(0.0, min(1.0, (raw - 0.06) / 0.88))
+					return item.triggerCurve.apply(to: normalized)
+				}
+				return 1.0
+			}
+			let downShift = Double(max(0, localPt.y - rect.midY))
+			let range = Double(max(44, rect.height * 1.6))
+			let raw = max(0.0, min(1.0, 1.0 - (downShift / range)))
+			return item.triggerCurve.apply(to: raw)
+		}
+	}
+
+	private func dispatchAnalogPedal(item: VirtualControlItem, action: VirtualControlAction, signedValue: Double) {
+		if item.triggerTravelMode == .dualGasBrake {
+			if signedValue >= 0 {
+				sendAnalogTrigger(.lt, value: 0.0)
+				sendAnalogTrigger(.rt, value: signedValue)
+			} else {
+				sendAnalogTrigger(.rt, value: 0.0)
+				sendAnalogTrigger(.lt, value: -signedValue)
+			}
+		} else if case .gamepadTrigger(let side) = action {
+			sendAnalogTrigger(side, value: max(0.0, signedValue))
+		}
+	}
+
+	private func applyPedalHapticDetents(item: VirtualControlItem, level: Double, state: inout ActiveTouchState, haptics: Bool) {
+		guard haptics && item.triggerHapticDetents else { return }
+		let bucket: Int
+		if level >= 0.97 {
+			bucket = 2 // Kickdown 100%!
+		} else if level >= 0.50 {
+			bucket = 1 // Mid detent 50%
+		} else {
+			bucket = 0
+		}
+		if bucket != state.lastDetentBucket {
+			if bucket == 2 {
+				impactMedium.impactOccurred()
+			} else if bucket == 1 || (bucket == 0 && state.lastDetentBucket == 2) {
+				selectionFeedback.selectionChanged()
+			}
+			state.lastDetentBucket = bucket
+		}
+	}
+
+	private func syncScopeAndSniperState() {
+		let profile = store.activeProfile
+		var targetZoom: Double = 1.0
+		var targetSens: Double = 1.0
+		var showReticle: Bool = false
+
+		func inspectItem(_ item: VirtualControlItem) {
+			if let act = item.action {
+				switch act {
+				case .scopeZoom(let z, let s):
+					targetZoom = max(targetZoom, max(1.3, min(3.8, z)))
+					targetSens = min(targetSens, max(0.15, min(0.95, s)))
+					if item.scopeShowReticle { showReticle = true }
+				case .sniperSens(let mult):
+					targetSens = min(targetSens, max(0.15, min(0.95, mult)))
+				default:
+					if item.scopeZoomOnHold {
+						targetZoom = max(targetZoom, max(1.3, min(3.8, item.scopeZoomScale)))
+						targetSens = min(targetSens, max(0.15, min(0.95, item.scopeSensMultiplier)))
+						if item.scopeShowReticle { showReticle = true }
+					}
+				}
+			}
+		}
+
+		for st in activeTouches.values {
+			if case .control(let cid, .button) = st.role,
+			   let item = profile.controls.first(where: { $0.id == cid }) {
+				inspectItem(item)
+			}
+		}
+		for cid in lockedControlIds {
+			if let item = profile.controls.first(where: { $0.id == cid }) {
+				inspectItem(item)
+			}
+		}
+
+		if abs(store.activeSensitivityMultiplier - targetSens) > 0.005 {
+			store.activeSensitivityMultiplier = targetSens
+		}
+		let zoomChanged = abs(store.activeScopeZoom - targetZoom) > 0.02
+		if zoomChanged {
+			store.activeScopeZoom = targetZoom
+			store.onScopeZoomChanged?(targetZoom)
+		}
+		if store.activeScopeReticle != (showReticle && targetZoom > 1.05) {
+			store.activeScopeReticle = showReticle && targetZoom > 1.05
 		}
 	}
 
@@ -1060,6 +1278,7 @@ final class VirtualGamepadOverlayView: UIView {
 			if case .control(_, .thumbstick(.rightStick)) = $0.role { return true }
 			return false
 		}
+		syncScopeAndSniperState()
 	}
 
 	// MARK: - Input Dispatch
@@ -1074,10 +1293,16 @@ final class VirtualGamepadOverlayView: UIView {
 		autoLockWorkItems.removeAll()
 		activeHoldLayerTouchId = nil
 		store.activeSensitivityMultiplier = 1.0
+		if store.activeScopeZoom > 1.01 {
+			store.activeScopeZoom = 1.0
+			store.activeScopeReticle = false
+			store.onScopeZoomChanged?(1.0)
+		}
 		cameraOwnerTouchId = nil
 		cameraEngine.end()
 		activeTouches.removeAll()
 		lockedControlIds.removeAll()
+		lockedAnalogValues.removeAll()
 
 		if ParsecBackgroundManager.shared.hasActiveConnection {
 			for btnRaw in pressedGamepadButtons {
@@ -1133,6 +1358,12 @@ final class VirtualGamepadOverlayView: UIView {
 			store.showBanner(L("toast.gyroRecentered"), duration: 0.9)
 		case .sniperSens(let mult):
 			store.activeSensitivityMultiplier = store.activeSensitivityMultiplier < 0.99 ? 1.0 : mult
+		case .scopeZoom(let z, let s):
+			let nextZoom = store.activeScopeZoom > 1.05 ? 1.0 : z
+			store.activeScopeZoom = nextZoom
+			store.activeSensitivityMultiplier = nextZoom > 1.05 ? s : 1.0
+			store.activeScopeReticle = nextZoom > 1.05
+			store.onScopeZoomChanged?(nextZoom)
 		case .macro(let steps):
 			runMacro(steps)
 		default:
@@ -1191,13 +1422,13 @@ final class VirtualGamepadOverlayView: UIView {
 		case .combo(let atoms):
 			for atom in atoms { sendComboAtom(atom, pressed: pressed) }
 
-		case .macro, .switchProfile, .cycleNextProfile, .holdProfileLayer, .sniperSens, .toggleGyro, .recenterGyro:
+		case .macro, .switchProfile, .cycleNextProfile, .holdProfileLayer, .sniperSens, .scopeZoom, .toggleGyro, .recenterGyro:
 			break
 		}
 	}
 
 	private func updateStick(mode: VirtualStickMode, item: VirtualControlItem, state: inout ActiveTouchState, haptics: Bool) {
-		let rect = item.frame(in: bounds)
+		let rect = controlFrame(item)
 		let maxRadius = max(16, min(rect.width, rect.height) * 0.38)
 		let dx = state.currentPoint.x - state.stickOrigin.x
 		let dy = state.currentPoint.y - state.stickOrigin.y
@@ -1393,7 +1624,7 @@ final class VirtualGamepadOverlayView: UIView {
 		var openPopOutRadial: (VirtualControlItem, ActiveTouchState)?
 
 		for item in profile.controls {
-			let frame = item.frame(in: bounds)
+			let frame = controlFrame(item)
 			let effectiveAlpha = CGFloat(max(0.15, min(1.0, item.opacity * profile.globalOpacity)))
 			let isSelected = editing && store.selectedControlId == item.id
 			let activeState = activeTouches.values.first {
@@ -1404,7 +1635,11 @@ final class VirtualGamepadOverlayView: UIView {
 			var isMetaActive = false
 			if case .toggleGyro = item.action, profile.gyro.enabled { isMetaActive = true }
 			if case .sniperSens = item.action, store.activeSensitivityMultiplier < 0.99 { isMetaActive = true }
+			if case .scopeZoom = item.action, store.activeScopeZoom > 1.05 { isMetaActive = true }
 			let isPressed = activeState != nil || isLocked || isMetaActive
+			let liveAnalog: Double = isLocked
+				? (lockedAnalogValues[item.id] ?? 1.0)
+				: (activeState?.analogValue ?? 0.0)
 
 			// Compute hold progress (0...1) for Auto-Lock / Long-Press progress ring
 			var holdProgress: CGFloat = 0
@@ -1425,7 +1660,7 @@ final class VirtualGamepadOverlayView: UIView {
 
 			switch item.kind {
 			case .button:
-				drawButton(item: item, frame: frame, theme: theme, isPressed: isPressed, isLocked: isLocked || isMetaActive, analogValue: isLocked ? 1.0 : (activeState?.analogValue ?? 0.0), holdProgress: holdProgress, in: ctx)
+				drawButton(item: item, frame: frame, theme: theme, isPressed: isPressed, isLocked: isLocked || isMetaActive, analogValue: liveAnalog, holdProgress: holdProgress, in: ctx)
 			case .thumbstick(let mode):
 				drawThumbstick(item: item, mode: mode, frame: frame, theme: theme, activeState: activeState, in: ctx)
 			case .dpad:
@@ -1580,6 +1815,17 @@ final class VirtualGamepadOverlayView: UIView {
 		let drawRect = isPressed ? frame.insetBy(dx: 1.5, dy: 1.5) : frame
 		let path = VirtualButtonGeometry.bezierPath(shape: item.shape, in: drawRect, cornerRadiusOverride: item.cornerRadiusOverride)
 
+		let isAnalogGauge: Bool = {
+			guard item.analogTriggerSlide else { return false }
+			if item.triggerTravelMode == .dualGasBrake { return true }
+			if case .gamepadTrigger = item.action { return true }
+			return false
+		}()
+		let isBrakeTrigger: Bool = {
+			if case .gamepadTrigger(.lt) = item.action { return true }
+			return false
+		}()
+
 		// Ring shape renders as a sleek hollow luminous ring!
 		if item.shape == .ring {
 			let fillCol = isPressed ? (customFill ?? accent).withAlphaComponent(0.35) : UIColor.black.withAlphaComponent(0.22)
@@ -1593,48 +1839,101 @@ final class VirtualGamepadOverlayView: UIView {
 			ctx.addPath(path.cgPath)
 			ctx.strokePath()
 		} else {
-			switch theme {
-			case .glassPro:
-				ctx.saveGState()
-				ctx.addPath(path.cgPath)
-				ctx.clip()
+			ctx.saveGState()
+			ctx.addPath(path.cgPath)
+			ctx.clip()
 
-				let baseFill: UIColor
-				if isPressed { baseFill = (customFill ?? accent).withAlphaComponent(0.52) }
-				else if let cf = customFill { baseFill = cf.withAlphaComponent(0.72) }
-				else { baseFill = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 0.72) }
-				ctx.setFillColor(baseFill.cgColor)
+			if isAnalogGauge {
+				// Sleek dark pedal shaft so the live 0-100% travel gauge pops crisply in EVERY theme!
+				let shaftFill = customFill?.withAlphaComponent(0.65) ?? UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: theme == .outline ? 0.35 : 0.78)
+				ctx.setFillColor(shaftFill.cgColor)
 				ctx.fill(drawRect)
 
-				if !isPressed && customFill == nil && item.accentHex != nil {
-					ctx.setFillColor(accent.withAlphaComponent(0.14).cgColor)
+				// Horizontal graduation scale lines (25%, 50%, 75%)
+				ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.18).cgColor)
+				ctx.setLineWidth(1.0)
+				for step in [0.25, 0.50, 0.75] {
+					let y = drawRect.maxY - drawRect.height * CGFloat(step)
+					let isMid = abs(step - 0.50) < 0.01
+					let insetX: CGFloat = isMid ? 4 : drawRect.width * 0.22
+					ctx.move(to: CGPoint(x: drawRect.minX + insetX, y: y))
+					ctx.addLine(to: CGPoint(x: drawRect.maxX - insetX, y: y))
+				}
+				ctx.strokePath()
+
+				let mag = abs(analogValue)
+				if isPressed && mag > 0.01 {
+					let isGasUp = (item.triggerTravelMode == .dualGasBrake) ? (analogValue >= 0) : !isBrakeTrigger
+					let gaugeColor: UIColor
+					if isGasUp {
+						if mag < 0.55 {
+							gaugeColor = UIColor(red: 0.20, green: 0.82, blue: 0.42, alpha: 0.82) // Green
+						} else if mag < 0.85 {
+							gaugeColor = UIColor(red: 1.0, green: 0.78, blue: 0.08, alpha: 0.86) // Amber/Yellow
+						} else {
+							gaugeColor = UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 0.90) // Redline!
+						}
+					} else {
+						gaugeColor = mag < 0.60
+							? UIColor(red: 1.0, green: 0.56, blue: 0.08, alpha: 0.82)
+							: UIColor(red: 1.0, green: 0.24, blue: 0.22, alpha: 0.90)
+					}
+
+					if item.triggerTravelMode == .dualGasBrake {
+						let halfH = drawRect.height * 0.5
+						let barH = halfH * CGFloat(mag)
+						let barRect = analogValue >= 0
+							? CGRect(x: drawRect.minX, y: drawRect.midY - barH, width: drawRect.width, height: barH)
+							: CGRect(x: drawRect.minX, y: drawRect.midY, width: drawRect.width, height: barH)
+						ctx.setFillColor(gaugeColor.cgColor)
+						ctx.fill(barRect)
+
+						// Glowing moving piston bar
+						let pistonY = analogValue >= 0 ? barRect.minY : barRect.maxY - 3.5
+						ctx.setFillColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+						ctx.fill(CGRect(x: drawRect.minX + 3, y: pistonY, width: drawRect.width - 6, height: 3.5))
+					} else {
+						let barH = drawRect.height * CGFloat(mag)
+						let barRect = CGRect(x: drawRect.minX, y: drawRect.maxY - barH, width: drawRect.width, height: barH)
+						ctx.setFillColor(gaugeColor.cgColor)
+						ctx.fill(barRect)
+
+						// Glowing moving piston head
+						ctx.setFillColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+						ctx.fill(CGRect(x: drawRect.minX + 3, y: max(drawRect.minY, barRect.minY), width: drawRect.width - 6, height: 3.5))
+					}
+				}
+			} else {
+				switch theme {
+				case .glassPro:
+					let baseFill: UIColor
+					if isPressed { baseFill = (customFill ?? accent).withAlphaComponent(0.52) }
+					else if let cf = customFill { baseFill = cf.withAlphaComponent(0.72) }
+					else { baseFill = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 0.72) }
+					ctx.setFillColor(baseFill.cgColor)
+					ctx.fill(drawRect)
+
+					if !isPressed && customFill == nil && item.accentHex != nil {
+						ctx.setFillColor(accent.withAlphaComponent(0.14).cgColor)
+						ctx.fill(drawRect)
+					}
+
+					let sheenRect = CGRect(x: drawRect.minX, y: drawRect.minY, width: drawRect.width, height: drawRect.height * 0.42)
+					ctx.setFillColor(UIColor.white.withAlphaComponent(isPressed ? 0.16 : 0.09).cgColor)
+					ctx.fill(sheenRect)
+
+				case .classic:
+					let fillColor = isPressed ? (customFill ?? accent).withAlphaComponent(0.55) : (customFill ?? UIColor(white: 0.08, alpha: 1.0)).withAlphaComponent(0.65)
+					ctx.setFillColor(fillColor.cgColor)
+					ctx.fill(drawRect)
+
+				case .outline:
+					let fillColor = isPressed ? (customFill ?? accent).withAlphaComponent(0.38) : UIColor.black.withAlphaComponent(0.14)
+					ctx.setFillColor(fillColor.cgColor)
 					ctx.fill(drawRect)
 				}
-
-				if isPressed && item.analogTriggerSlide && analogValue > 0.01 {
-					let fillH = drawRect.height * CGFloat(analogValue)
-					let gaugeRect = CGRect(x: drawRect.minX, y: drawRect.maxY - fillH, width: drawRect.width, height: fillH)
-					ctx.setFillColor(accent.withAlphaComponent(0.45).cgColor)
-					ctx.fill(gaugeRect)
-				}
-
-				let sheenRect = CGRect(x: drawRect.minX, y: drawRect.minY, width: drawRect.width, height: drawRect.height * 0.42)
-				ctx.setFillColor(UIColor.white.withAlphaComponent(isPressed ? 0.16 : 0.09).cgColor)
-				ctx.fill(sheenRect)
-				ctx.restoreGState()
-
-			case .classic:
-				let fillColor = isPressed ? (customFill ?? accent).withAlphaComponent(0.55) : (customFill ?? UIColor(white: 0.08, alpha: 1.0)).withAlphaComponent(0.65)
-				ctx.setFillColor(fillColor.cgColor)
-				ctx.addPath(path.cgPath)
-				ctx.fillPath()
-
-			case .outline:
-				let fillColor = isPressed ? (customFill ?? accent).withAlphaComponent(0.38) : UIColor.black.withAlphaComponent(0.14)
-				ctx.setFillColor(fillColor.cgColor)
-				ctx.addPath(path.cgPath)
-				ctx.fillPath()
 			}
+			ctx.restoreGState()
 
 			let borderColor: UIColor
 			if isLocked { borderColor = Self.accentGreen }
@@ -1647,6 +1946,15 @@ final class VirtualGamepadOverlayView: UIView {
 			ctx.setLineWidth(isPressed || isLocked ? bw + 0.7 : bw)
 			ctx.addPath(path.cgPath)
 			ctx.strokePath()
+		}
+
+		// Live Pedal Percentage Readout (e.g. "64%" or "38% 🔒")
+		if isAnalogGauge && isPressed && drawRect.height >= 42 {
+			let pct = Int(round(abs(analogValue) * 100.0))
+			let prefix = (item.triggerTravelMode == .dualGasBrake && analogValue < -0.02) ? "-" : ""
+			let pctText = isLocked ? "\(prefix)\(pct)% 🔒" : "\(prefix)\(pct)%"
+			let topRect = CGRect(x: drawRect.minX + 2, y: drawRect.minY + 4, width: drawRect.width - 4, height: 16)
+			drawCenteredLabel(pctText, in: topRect, fontSize: max(9, min(13, drawRect.width * 0.20)), color: .white, shadow: true)
 		}
 
 		// Circular Progress Arc during Auto-Lock or Long-Press countdown!

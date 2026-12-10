@@ -490,6 +490,44 @@ struct ParsecView: View {
 			MiniGamingStatsBadge()
 				.zIndex(3)
 
+			// Optical Scope Reticle Overlay (appears only while holding a Scope Zoom button!)
+			if gamepadStore.activeScopeReticle && gamepadStore.activeScopeZoom > 1.05 && !gamepadStore.isEditing {
+				ZStack {
+					Circle()
+						.stroke(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.45), lineWidth: 1.2)
+						.frame(width: 156, height: 156)
+					Rectangle()
+						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.frame(width: 34, height: 1)
+						.offset(x: -36)
+					Rectangle()
+						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.frame(width: 34, height: 1)
+						.offset(x: 36)
+					Rectangle()
+						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.frame(width: 1, height: 34)
+						.offset(y: -36)
+					Rectangle()
+						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.frame(width: 1, height: 34)
+						.offset(y: 36)
+					Circle()
+						.fill(Color.red.opacity(0.92))
+						.frame(width: 4, height: 4)
+					Text(String(format: "%.1fx", gamepadStore.activeScopeZoom))
+						.font(.system(size: 10, weight: .bold, design: .monospaced))
+						.foregroundColor(Color(red: 0.20, green: 0.78, blue: 1.0))
+						.padding(.horizontal, 6)
+						.padding(.vertical, 2)
+						.background(Color.black.opacity(0.55))
+						.cornerRadius(4)
+						.offset(y: 92)
+				}
+				.allowsHitTesting(false)
+				.zIndex(3)
+			}
+
 			ProfileSwitchToastBanner()
 				.zIndex(7)
 
@@ -968,6 +1006,23 @@ struct ParsecView: View {
 			dictationShown.wrappedValue = true
 		}
 
+		let mutedBinding = $muted
+		WorkModeStore.shared.isStreamMuted = muted
+		WorkModeStore.shared.currentBitrateMbps = settingsStore.bitrate
+
+		let panicRelease: () -> Void = {
+			vc.virtualGamepadOverlay?.releaseAllInputs()
+			WorkModeStore.shared.releaseAllHeldInputs()
+			vc.resetKeyState()
+			vc.setScopeZoom(1.0)
+			CParsec.sendReleaseMessage()
+		}
+
+		VirtualGamepadStore.shared.onScopeZoomChanged = { z in
+			vc.setScopeZoom(CGFloat(z))
+		}
+		VirtualGamepadStore.shared.onRequestPanicRelease = panicRelease
+
 		WorkModeStore.shared.onRequestToggleZoom = {
 			vc.cycleSmartZoom()
 		}
@@ -977,6 +1032,33 @@ struct ParsecView: View {
 		WorkModeStore.shared.onRequestDictation = {
 			dictationShown.wrappedValue = true
 		}
+		WorkModeStore.shared.onRequestToggleTouchMode = {
+			DispatchQueue.main.async {
+				SettingsHandler.cursorMode = SettingsHandler.cursorMode == .direct ? .touchpad : .direct
+				vc.updatePanHandle()
+			}
+		}
+		WorkModeStore.shared.onRequestToggleMute = {
+			let nextMuted = !mutedBinding.wrappedValue
+			mutedBinding.wrappedValue = nextMuted
+			WorkModeStore.shared.isStreamMuted = nextMuted
+			CParsec.setMuted(nextMuted)
+			if nextMuted {
+				CParsec.pause(video: false, audio: true)
+			} else {
+				CParsec.resume()
+			}
+		}
+		WorkModeStore.shared.onRequestChangeBitrate = { mbps in
+			SettingsHandler.bitrate = mbps
+			WorkModeStore.shared.currentBitrateMbps = mbps
+			let target = mbps > 0 ? mbps : DataManager.model.hostDefaultBitrate
+			if target > 0 {
+				DataManager.model.bitrate = target
+				CParsec.updateHostVideoConfig()
+			}
+		}
+		WorkModeStore.shared.onRequestPanicRelease = panicRelease
 
 		let keyboardShown = $showKeyboard
         parsecViewController.onKeyboardVisibilityChanged = { visible in
@@ -1095,6 +1177,7 @@ struct ParsecView: View {
 
 	func toggleMute() {
 		muted.toggle()
+		WorkModeStore.shared.isStreamMuted = muted
 		CParsec.setMuted(muted)
 		if muted {
 			CParsec.pause(video: false, audio: true)
@@ -1144,10 +1227,16 @@ struct ParsecView: View {
 
 		CParsec.sendReleaseMessage()
 		parsecViewController.virtualGamepadOverlay?.releaseAllInputs()
+		VirtualGamepadStore.shared.onScopeZoomChanged = nil
+		VirtualGamepadStore.shared.onRequestPanicRelease = nil
 		WorkModeStore.shared.releaseAllHeldInputs()
 		WorkModeStore.shared.onRequestToggleZoom = nil
 		WorkModeStore.shared.onRequestResetZoom = nil
 		WorkModeStore.shared.onRequestDictation = nil
+		WorkModeStore.shared.onRequestToggleTouchMode = nil
+		WorkModeStore.shared.onRequestToggleMute = nil
+		WorkModeStore.shared.onRequestChangeBitrate = nil
+		WorkModeStore.shared.onRequestPanicRelease = nil
 		VirtualGamepadMotionManager.shared.onShakeDetected = nil
 		VirtualGamepadMotionManager.shared.stopSession()
 		gamepadStore.isEditing = false
@@ -1178,6 +1267,7 @@ struct ParsecView: View {
 
 	func changeBitRate(bitrate: Int) {
 		SettingsHandler.bitrate = bitrate
+		WorkModeStore.shared.currentBitrateMbps = bitrate
 		applyBitrate()
 	}
 

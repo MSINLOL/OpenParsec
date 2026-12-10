@@ -53,6 +53,14 @@ enum WorkDrawerMode: Equatable {
 	case streamDeck
 	case miniKeyboard
 	case jogWheel
+	case snippets
+}
+
+struct WorkSnippet: Identifiable, Codable, Equatable, Hashable {
+	var id: UUID = UUID()
+	var title: String
+	var text: String
+	var pressEnter: Bool = false
 }
 
 enum WorkJogMode: String, Codable, CaseIterable, Hashable {
@@ -446,6 +454,7 @@ final class WorkModeStore: ObservableObject {
 	private let activePresetKey = "openparsec.workmode.activePresetId.v5"
 	private let dockEdgeKey = "openparsec.workmode.dockEdge.v5"
 	private let dockOpacityKey = "openparsec.workmode.dockOpacity.v5"
+	private let snippetsKey = "openparsec.workmode.snippets.v6"
 
 	@Published var isActive: Bool = false {
 		didSet {
@@ -489,11 +498,20 @@ final class WorkModeStore: ObservableObject {
 
 	@Published var presets: [WorkAppPreset] = []
 	@Published var activePresetId: UUID = UUID()
+	@Published var snippets: [WorkSnippet] = []
+
+	// Live stream QoL status mirrored for Pro Dock
+	@Published var isStreamMuted: Bool = false
+	@Published var currentBitrateMbps: Int = 0
 
 	// Callbacks hooked by ParsecView / ParsecViewController
 	var onRequestToggleZoom: (() -> Void)?
 	var onRequestResetZoom: (() -> Void)?
 	var onRequestDictation: (() -> Void)?
+	var onRequestToggleTouchMode: (() -> Void)?
+	var onRequestToggleMute: (() -> Void)?
+	var onRequestChangeBitrate: ((Int) -> Void)?
+	var onRequestPanicRelease: (() -> Void)?
 
 	private var heldKeyCodes: Set<UInt32> = []
 	private var heldMouseButtons: Set<VirtualMouseButton> = []
@@ -822,7 +840,7 @@ final class WorkModeStore: ObservableObject {
 		activeHoldTileId = nil
 	}
 
-	// MARK: - Preset & Tile CRUD
+	// MARK: - Preset, Tile & Snippet CRUD
 
 	func addTile(_ tile: WorkShortcutTile) {
 		var p = activePreset
@@ -830,10 +848,82 @@ final class WorkModeStore: ObservableObject {
 		activePreset = p
 	}
 
+	func updateTile(_ tile: WorkShortcutTile) {
+		var p = activePreset
+		if let idx = p.tiles.firstIndex(where: { $0.id == tile.id }) {
+			p.tiles[idx] = tile
+			activePreset = p
+		}
+	}
+
+	func moveTile(id: UUID, offset: Int) {
+		var p = activePreset
+		guard let idx = p.tiles.firstIndex(where: { $0.id == id }) else { return }
+		let target = idx + offset
+		guard target >= 0 && target < p.tiles.count else { return }
+		let item = p.tiles.remove(at: idx)
+		p.tiles.insert(item, at: target)
+		activePreset = p
+	}
+
 	func deleteTile(id: UUID) {
 		var p = activePreset
 		p.tiles.removeAll { $0.id == id }
 		activePreset = p
+	}
+
+	// Quick Snippets & 1-Tap iPhone Clipboard -> PC Paste
+	@discardableResult
+	func pasteFromiPhoneClipboard(pressEnter: Bool = false) -> Bool {
+		guard let str = UIPasteboard.general.string, !str.isEmpty else { return false }
+		SmartTextDispatcher.sendText(str, pressEnterAfter: pressEnter)
+		UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+		return true
+	}
+
+	func addSnippet(title: String, text: String, pressEnter: Bool) {
+		let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !cleanText.isEmpty else { return }
+		let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+		let sn = WorkSnippet(title: cleanTitle.isEmpty ? String(cleanText.prefix(16)) : cleanTitle, text: cleanText, pressEnter: pressEnter)
+		snippets.append(sn)
+		saveSnippets()
+	}
+
+	func deleteSnippet(id: UUID) {
+		snippets.removeAll { $0.id == id }
+		saveSnippets()
+	}
+
+	private func saveSnippets() {
+		if let data = try? JSONEncoder().encode(snippets) {
+			UserDefaults.standard.set(data, forKey: snippetsKey)
+		}
+	}
+
+	func exportActivePresetJSON() -> String? {
+		let encoder = JSONEncoder()
+		encoder.outputFormatting = [.prettyPrinted]
+		guard let data = try? encoder.encode(activePreset) else { return nil }
+		return String(data: data, encoding: .utf8)
+	}
+
+	@discardableResult
+	func importPresetJSON(_ json: String) -> Bool {
+		guard let data = json.data(using: .utf8),
+			  var decoded = try? JSONDecoder().decode(WorkAppPreset.self, from: data) else {
+			return false
+		}
+		decoded.id = UUID()
+		decoded.tiles = decoded.tiles.map { t in
+			var copy = t
+			copy.id = UUID()
+			return copy
+		}
+		presets.append(decoded)
+		activePresetId = decoded.id
+		save()
+		return true
 	}
 
 	func createPreset(name: String, sfSymbol: String = "square.grid.2x2.fill", copyCurrent: Bool) {
@@ -914,6 +1004,18 @@ final class WorkModeStore: ObservableObject {
 		let savedOp = UserDefaults.standard.double(forKey: dockOpacityKey)
 		if savedOp >= 0.35 && savedOp <= 1.0 {
 			dockOpacity = savedOp
+		}
+
+		if let sData = UserDefaults.standard.data(forKey: snippetsKey),
+		   let decodedSnips = try? JSONDecoder().decode([WorkSnippet].self, from: sData) {
+			snippets = decodedSnips
+		} else {
+			snippets = [
+				WorkSnippet(title: "git status", text: "git status", pressEnter: true),
+				WorkSnippet(title: "ipconfig", text: "ipconfig", pressEnter: true),
+				WorkSnippet(title: "Email / Text", text: "Hello!", pressEnter: false)
+			]
+			saveSnippets()
 		}
 	}
 }

@@ -4,12 +4,21 @@ import ParsecSDK
 
 private enum WorkHUDSheet: Identifiable {
 	case addTile
+	case editTile(WorkShortcutTile)
 	case options
-	var id: Int { self == .addTile ? 0 : 1 }
+
+	var id: String {
+		switch self {
+		case .addTile: return "add"
+		case .editTile(let t): return "edit_\(t.id.uuidString)"
+		case .options: return "options"
+		}
+	}
 }
 
 struct WorkModeHUD: View {
 	@ObservedObject var store = WorkModeStore.shared
+	@ObservedObject var settingsStore = SettingsStore.shared
 	@Environment(\.horizontalSizeClass) private var hSizeClass
 	@Environment(\.verticalSizeClass) private var vSizeClass
 
@@ -17,6 +26,10 @@ struct WorkModeHUD: View {
 	@State private var isEditingDeck = false
 	@State private var pillOffset: CGSize = .zero
 	@State private var pillSavedOffset: CGSize = .zero
+	@State private var newSnippetTitle: String = ""
+	@State private var newSnippetText: String = ""
+	@State private var newSnippetEnter: Bool = false
+	@State private var clipPasteFeedback: String? = nil
 
 	private var accentCyan: Color { Color(red: 0.20, green: 0.78, blue: 1.0) }
 	private var accentAmber: Color { Color(red: 1.0, green: 0.62, blue: 0.04) }
@@ -54,14 +67,20 @@ struct WorkModeHUD: View {
 			}
 		}
 		.sheet(item: $activeSheet) { sheet in
-			if sheet == .addTile {
-				WorkTileBuilderSheet(isPresented: Binding(
-					get: { activeSheet == .addTile },
+			switch sheet {
+			case .addTile:
+				WorkTileBuilderSheet(editingTile: nil, isPresented: Binding(
+					get: { activeSheet != nil },
 					set: { if !$0 { activeSheet = nil } }
 				))
-			} else {
+			case .editTile(let tile):
+				WorkTileBuilderSheet(editingTile: tile, isPresented: Binding(
+					get: { activeSheet != nil },
+					set: { if !$0 { activeSheet = nil } }
+				))
+			case .options:
 				WorkModeOptionsSheet(isPresented: Binding(
-					get: { activeSheet == .options },
+					get: { activeSheet != nil },
 					set: { if !$0 { activeSheet = nil } }
 				))
 			}
@@ -203,10 +222,11 @@ struct WorkModeHUD: View {
 
 					dockDivider
 
-					// Drawer Toggles: Stream Deck | Mini-Keyboard | Jog Wheel
+					// Drawer Toggles: Stream Deck | Mini-Keyboard | Jog Wheel | Snippets
 					drawerToggleButton(title: L("work.deck"), symbol: "square.grid.2x2.fill", mode: .streamDeck)
 					drawerToggleButton(title: L("work.nav"), symbol: "keyboard", mode: .miniKeyboard)
 					drawerToggleButton(title: L("work.jog"), symbol: "dial.min.fill", mode: .jogWheel)
+					drawerToggleButton(title: L("work.snip"), symbol: "doc.on.clipboard.fill", mode: .snippets)
 
 					dockDivider
 
@@ -225,6 +245,60 @@ struct WorkModeHUD: View {
 						.padding(.vertical, 6)
 						.background(store.currentZoomScale > 1.1 ? accentCyan : Color.white.opacity(0.15))
 						.cornerRadius(7)
+					}
+
+					// 1-Tap Touchpad <-> Direct Touch Switcher (Crucial for Revit/Photoshop vs quick taps!)
+					Button(action: {
+						store.onRequestToggleTouchMode?()
+						UIImpactFeedbackGenerator(style: .light).impactOccurred()
+					}) {
+						HStack(spacing: 3) {
+							Image(systemName: settingsStore.cursorMode == .direct ? "hand.tap.fill" : "cursorarrow.rays")
+								.font(.system(size: 11, weight: .bold))
+							Text(settingsStore.cursorMode == .direct ? "Direct" : "Track")
+								.font(.system(size: 10, weight: .bold))
+						}
+						.foregroundColor(settingsStore.cursorMode == .direct ? .black : .white)
+						.padding(.horizontal, 7)
+						.padding(.vertical, 6)
+						.background(settingsStore.cursorMode == .direct ? Color.green : Color.white.opacity(0.15))
+						.cornerRadius(7)
+					}
+
+					// 1-Tap Stream Mute Toggle
+					Button(action: {
+						store.onRequestToggleMute?()
+						UIImpactFeedbackGenerator(style: .light).impactOccurred()
+					}) {
+						Image(systemName: store.isStreamMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+							.font(.system(size: 11, weight: .bold))
+							.foregroundColor(store.isStreamMuted ? .red : .white)
+							.padding(.horizontal, 7)
+							.padding(.vertical, 6)
+							.background(store.isStreamMuted ? Color.red.opacity(0.22) : Color.white.opacity(0.15))
+							.cornerRadius(7)
+					}
+
+					// Quick Bitrate Switcher (Great for Mobile Data!)
+					Menu {
+						Button("Auto (Host)") { store.onRequestChangeBitrate?(0) }
+						ForEach([5, 10, 15, 25, 35, 50], id: \.self) { mbps in
+							Button(action: { store.onRequestChangeBitrate?(mbps) }) {
+								if store.currentBitrateMbps == mbps {
+									Label("\(mbps) Mbps", systemImage: "checkmark")
+								} else {
+									Text("\(mbps) Mbps")
+								}
+							}
+						}
+					} label: {
+						Text(store.currentBitrateMbps > 0 ? "\(store.currentBitrateMbps)M" : "Auto")
+							.font(.system(size: 10, weight: .bold, design: .monospaced))
+							.foregroundColor(.white.opacity(0.92))
+							.padding(.horizontal, 7)
+							.padding(.vertical, 6)
+							.background(Color.white.opacity(0.15))
+							.cornerRadius(7)
 					}
 
 					// Voice Dictation
@@ -248,6 +322,20 @@ struct WorkModeHUD: View {
 							.padding(.horizontal, 7)
 							.padding(.vertical, 5)
 							.background(Color.white.opacity(0.15))
+							.cornerRadius(7)
+					}
+
+					// Panic Release All Stuck Keys
+					Button(action: {
+						store.onRequestPanicRelease?()
+						UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+					}) {
+						Image(systemName: "arrow.counterclockwise.circle.fill")
+							.font(.system(size: 12, weight: .bold))
+							.foregroundColor(.orange)
+							.padding(.horizontal, 7)
+							.padding(.vertical, 6)
+							.background(Color.orange.opacity(0.18))
 							.cornerRadius(7)
 					}
 
@@ -473,9 +561,170 @@ struct WorkModeHUD: View {
 		case .miniKeyboard:
 			miniKeyboardDrawer
 				.transition(.opacity)
+		case .snippets:
+			snippetsDrawer
+				.transition(.opacity)
 		case .jogWheel, .none:
 			EmptyView()
 		}
+	}
+
+	// MARK: Quick Snippets & 1-Tap iPhone Clipboard Drawer
+
+	private var snippetsDrawer: some View {
+		VStack(spacing: 8) {
+			HStack(spacing: 8) {
+				Image(systemName: "doc.on.clipboard.fill")
+					.foregroundColor(accentCyan)
+					.font(.system(size: 12, weight: .bold))
+				Text(L("work.snipTitle"))
+					.font(.system(size: 12, weight: .bold))
+					.foregroundColor(.white)
+
+				if let fb = clipPasteFeedback {
+					Text(fb)
+						.font(.system(size: 10, weight: .semibold))
+						.foregroundColor(.green)
+				}
+
+				Spacer()
+
+				Button(action: {
+					withAnimation(.easeInOut(duration: 0.16)) { store.activeDrawer = .none }
+				}) {
+					Image(systemName: "xmark.circle.fill")
+						.font(.system(size: 16))
+						.foregroundColor(.white.opacity(0.75))
+				}
+			}
+
+			// 1-Tap Paste from iPhone Clipboard directly to PC!
+			HStack(spacing: 7) {
+				Button(action: {
+					if store.pasteFromiPhoneClipboard(pressEnter: false) {
+						clipPasteFeedback = "Sent!"
+						DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { clipPasteFeedback = nil }
+					} else {
+						clipPasteFeedback = "Clipboard empty"
+						DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { clipPasteFeedback = nil }
+					}
+				}) {
+					HStack(spacing: 5) {
+						Image(systemName: "doc.on.clipboard")
+						Text(L("work.pastePhone"))
+							.fontWeight(.bold)
+					}
+					.font(.system(size: 12))
+					.foregroundColor(.black)
+					.frame(maxWidth: .infinity)
+					.padding(.vertical, 7)
+					.background(accentCyan)
+					.cornerRadius(8)
+				}
+
+				Button(action: {
+					if store.pasteFromiPhoneClipboard(pressEnter: true) {
+						clipPasteFeedback = "Sent + ↵"
+						DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { clipPasteFeedback = nil }
+					}
+				}) {
+					Text("📋 + ↵")
+						.font(.system(size: 12, weight: .bold))
+						.foregroundColor(.black)
+						.padding(.horizontal, 12)
+						.padding(.vertical, 7)
+						.background(Color.green)
+						.cornerRadius(8)
+				}
+			}
+
+			// Saved Snippets Horizontal / Grid List
+			if !store.snippets.isEmpty {
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 6) {
+						ForEach(store.snippets) { snip in
+							HStack(spacing: 4) {
+								Button(action: {
+									SmartTextDispatcher.sendText(snip.text, pressEnterAfter: snip.pressEnter)
+									UIImpactFeedbackGenerator(style: .light).impactOccurred()
+								}) {
+									VStack(alignment: .leading, spacing: 1) {
+										Text(snip.title)
+											.font(.system(size: 11, weight: .bold))
+											.foregroundColor(.white)
+											.lineLimit(1)
+										Text(snip.text)
+											.font(.system(size: 9, design: .monospaced))
+											.foregroundColor(.white.opacity(0.60))
+											.lineLimit(1)
+									}
+								}
+								Button(action: { store.deleteSnippet(id: snip.id) }) {
+									Image(systemName: "xmark")
+										.font(.system(size: 9, weight: .bold))
+										.foregroundColor(.white.opacity(0.55))
+										.padding(4)
+								}
+							}
+							.padding(.horizontal, 9)
+							.padding(.vertical, 6)
+							.background(Color.white.opacity(0.13))
+							.overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+							.cornerRadius(8)
+						}
+					}
+				}
+			}
+
+			// Quick Add Snippet Row
+			HStack(spacing: 6) {
+				TextField("Label", text: $newSnippetTitle)
+					.font(.system(size: 12))
+					.foregroundColor(.white)
+					.padding(.horizontal, 8)
+					.padding(.vertical, 6)
+					.frame(width: 96)
+					.background(Color.white.opacity(0.12))
+					.cornerRadius(7)
+
+				TextField("Text or command...", text: $newSnippetText)
+					.font(.system(size: 12))
+					.foregroundColor(.white)
+					.padding(.horizontal, 8)
+					.padding(.vertical, 6)
+					.background(Color.white.opacity(0.12))
+					.cornerRadius(7)
+
+				Button(action: { newSnippetEnter.toggle() }) {
+					Text("↵")
+						.font(.system(size: 12, weight: .bold))
+						.foregroundColor(newSnippetEnter ? .black : .white)
+						.padding(.horizontal, 8)
+						.padding(.vertical, 6)
+						.background(newSnippetEnter ? Color.green : Color.white.opacity(0.15))
+						.cornerRadius(7)
+				}
+
+				Button(action: {
+					store.addSnippet(title: newSnippetTitle, text: newSnippetText, pressEnter: newSnippetEnter)
+					newSnippetTitle = ""
+					newSnippetText = ""
+				}) {
+					Image(systemName: "plus.circle.fill")
+						.font(.system(size: 16))
+						.foregroundColor(newSnippetText.isEmpty ? .gray : accentCyan)
+				}
+				.disabled(newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+			}
+		}
+		.padding(10)
+		.frame(maxWidth: 680)
+		.background(Color.black.opacity(max(0.86, store.dockOpacity)))
+		.overlay(
+			RoundedRectangle(cornerRadius: 14)
+				.stroke(accentCyan.opacity(0.50), lineWidth: 1.1)
+		)
+		.cornerRadius(14)
 	}
 
 	// MARK: Stream Deck Full Tile Grid
@@ -594,15 +843,43 @@ struct WorkModeHUD: View {
 			}
 
 			if isEditingDeck {
-				Button(action: {
-					store.deleteTile(id: tile.id)
-				}) {
-					Image(systemName: "minus.circle.fill")
-						.font(.system(size: 15))
-						.foregroundColor(.red)
-						.background(Circle().fill(Color.white).frame(width: 11, height: 11))
+				VStack(spacing: 3) {
+					HStack(spacing: 4) {
+						Button(action: { store.moveTile(id: tile.id, offset: -1) }) {
+							Image(systemName: "chevron.left")
+								.font(.system(size: 10, weight: .bold))
+								.foregroundColor(.white)
+								.frame(width: 22, height: 22)
+								.background(Color.black.opacity(0.82))
+								.cornerRadius(5)
+						}
+						Button(action: { activeSheet = .editTile(tile) }) {
+							Image(systemName: "pencil")
+								.font(.system(size: 10, weight: .bold))
+								.foregroundColor(.black)
+								.frame(width: 22, height: 22)
+								.background(accentCyan)
+								.cornerRadius(5)
+						}
+						Button(action: { store.moveTile(id: tile.id, offset: 1) }) {
+							Image(systemName: "chevron.right")
+								.font(.system(size: 10, weight: .bold))
+								.foregroundColor(.white)
+								.frame(width: 22, height: 22)
+								.background(Color.black.opacity(0.82))
+								.cornerRadius(5)
+						}
+						Button(action: { store.deleteTile(id: tile.id) }) {
+							Image(systemName: "trash.fill")
+								.font(.system(size: 10, weight: .bold))
+								.foregroundColor(.white)
+								.frame(width: 22, height: 22)
+								.background(Color.red.opacity(0.90))
+								.cornerRadius(5)
+						}
+					}
 				}
-				.offset(x: 4, y: -4)
+				.padding(3)
 			}
 		}
 	}
@@ -832,26 +1109,129 @@ struct WorkModeHUD: View {
 
 struct WorkTileBuilderSheet: View {
 	@ObservedObject var store = WorkModeStore.shared
+	let editingTile: WorkShortcutTile?
 	@Binding var isPresented: Bool
 
-	@State private var tileTitle: String = ""
-	@State private var actionKind: Int = 0 // 0 = Hotkey Combo, 1 = Hold Key, 2 = Hold Mouse, 3 = Paste Text
-	@State private var modCtrl: Bool = true
-	@State private var modShift: Bool = false
-	@State private var modAlt: Bool = false
-	@State private var modWin: Bool = false
+	@State private var tileTitle: String
+	@State private var actionKind: Int // 0 = Hotkey, 1 = 2-Key Seq (Revit), 2 = Hold Key, 3 = Mouse, 4 = Text
+	@State private var modCtrl: Bool
+	@State private var modShift: Bool
+	@State private var modAlt: Bool
+	@State private var modWin: Bool
 	@State private var keySearch: String = ""
-	@State private var selectedKey: WorkKeySpec = WorkKeySpec.catalog[0]
-	@State private var selectedMouse: VirtualMouseButton = .middle
-	@State private var pasteText: String = ""
-	@State private var selectedIcon: String = "command"
-	@State private var selectedHex: String? = "#5AC8FA"
+	@State private var selectedKey: WorkKeySpec
+	@State private var selectedKey2: WorkKeySpec
+	@State private var selectedMouse: VirtualMouseButton
+	@State private var pasteText: String
+	@State private var selectedIcon: String
+	@State private var selectedHex: String?
+
+	init(editingTile: WorkShortcutTile? = nil, isPresented: Binding<Bool>) {
+		self.editingTile = editingTile
+		self._isPresented = isPresented
+
+		let defaultKey1 = WorkKeySpec.catalog[0]
+		let defaultKey2 = WorkKeySpec.catalog[1]
+
+		if let tile = editingTile {
+			_tileTitle = State(initialValue: tile.title)
+			_selectedIcon = State(initialValue: tile.sfSymbol)
+			_selectedHex = State(initialValue: tile.accentHex)
+			switch tile.action {
+			case .keyCombo(let mods, let code, _):
+				_actionKind = State(initialValue: 0)
+				_modCtrl = State(initialValue: mods.contains(.ctrl))
+				_modShift = State(initialValue: mods.contains(.shift))
+				_modAlt = State(initialValue: mods.contains(.alt))
+				_modWin = State(initialValue: mods.contains(.win))
+				_selectedKey = State(initialValue: WorkKeySpec.catalog.first(where: { $0.keyCode == code }) ?? defaultKey1)
+				_selectedKey2 = State(initialValue: defaultKey2)
+				_selectedMouse = State(initialValue: .middle)
+				_pasteText = State(initialValue: "")
+			case .keySequence(let codes, _):
+				_actionKind = State(initialValue: 1)
+				_modCtrl = State(initialValue: false)
+				_modShift = State(initialValue: false)
+				_modAlt = State(initialValue: false)
+				_modWin = State(initialValue: false)
+				let k1 = codes.first.flatMap { c in WorkKeySpec.catalog.first(where: { $0.keyCode == c }) } ?? defaultKey1
+				let k2 = (codes.count > 1 ? WorkKeySpec.catalog.first(where: { $0.keyCode == codes[1] }) : nil) ?? defaultKey2
+				_selectedKey = State(initialValue: k1)
+				_selectedKey2 = State(initialValue: k2)
+				_selectedMouse = State(initialValue: .middle)
+				_pasteText = State(initialValue: "")
+			case .holdKey(let code, _):
+				_actionKind = State(initialValue: 2)
+				_modCtrl = State(initialValue: false)
+				_modShift = State(initialValue: false)
+				_modAlt = State(initialValue: false)
+				_modWin = State(initialValue: false)
+				_selectedKey = State(initialValue: WorkKeySpec.catalog.first(where: { $0.keyCode == code }) ?? defaultKey1)
+				_selectedKey2 = State(initialValue: defaultKey2)
+				_selectedMouse = State(initialValue: .middle)
+				_pasteText = State(initialValue: "")
+			case .holdMouse(let mb), .mouseClick(let mb):
+				_actionKind = State(initialValue: 3)
+				_modCtrl = State(initialValue: false)
+				_modShift = State(initialValue: false)
+				_modAlt = State(initialValue: false)
+				_modWin = State(initialValue: false)
+				_selectedKey = State(initialValue: defaultKey1)
+				_selectedKey2 = State(initialValue: defaultKey2)
+				_selectedMouse = State(initialValue: mb)
+				_pasteText = State(initialValue: "")
+			case .holdModifiedMouse(let mods, let mb):
+				_actionKind = State(initialValue: 3)
+				_modCtrl = State(initialValue: mods.contains(.ctrl))
+				_modShift = State(initialValue: mods.contains(.shift))
+				_modAlt = State(initialValue: mods.contains(.alt))
+				_modWin = State(initialValue: mods.contains(.win))
+				_selectedKey = State(initialValue: defaultKey1)
+				_selectedKey2 = State(initialValue: defaultKey2)
+				_selectedMouse = State(initialValue: mb)
+				_pasteText = State(initialValue: "")
+			case .textPaste(let txt):
+				_actionKind = State(initialValue: 4)
+				_modCtrl = State(initialValue: false)
+				_modShift = State(initialValue: false)
+				_modAlt = State(initialValue: false)
+				_modWin = State(initialValue: false)
+				_selectedKey = State(initialValue: defaultKey1)
+				_selectedKey2 = State(initialValue: defaultKey2)
+				_selectedMouse = State(initialValue: .middle)
+				_pasteText = State(initialValue: txt)
+			default:
+				_actionKind = State(initialValue: 0)
+				_modCtrl = State(initialValue: true)
+				_modShift = State(initialValue: false)
+				_modAlt = State(initialValue: false)
+				_modWin = State(initialValue: false)
+				_selectedKey = State(initialValue: defaultKey1)
+				_selectedKey2 = State(initialValue: defaultKey2)
+				_selectedMouse = State(initialValue: .middle)
+				_pasteText = State(initialValue: "")
+			}
+		} else {
+			_tileTitle = State(initialValue: "")
+			_actionKind = State(initialValue: 0)
+			_modCtrl = State(initialValue: true)
+			_modShift = State(initialValue: false)
+			_modAlt = State(initialValue: false)
+			_modWin = State(initialValue: false)
+			_selectedKey = State(initialValue: defaultKey1)
+			_selectedKey2 = State(initialValue: defaultKey2)
+			_selectedMouse = State(initialValue: .middle)
+			_pasteText = State(initialValue: "")
+			_selectedIcon = State(initialValue: "command")
+			_selectedHex = State(initialValue: "#5AC8FA")
+		}
+	}
 
 	private let icons = [
 		"command", "bolt.fill", "scissors", "paintbrush.fill", "hand.raised.fill",
 		"rotate.3d", "magnifyingglass", "doc.on.doc", "doc.on.clipboard",
 		"arrow.uturn.backward", "square.and.arrow.down", "playpause.fill",
-		"film", "cube.fill", "terminal.fill", "star.fill", "globe", "camera.viewfinder"
+		"film", "cube.fill", "building.2.fill", "ruler", "eye.slash.fill", "globe", "camera.viewfinder"
 	]
 
 	private let swatches: [String?] = ["#0A84FF", "#5AC8FA", "#34C759", "#FF9F0A", "#FF453A", "#7D7AFF", "#FFD60A", nil]
@@ -908,13 +1288,14 @@ struct WorkTileBuilderSheet: View {
 				Section(header: Text("Action Type")) {
 					Picker("Type", selection: $actionKind) {
 						Text("Hotkey").tag(0)
-						Text("Hold Key").tag(1)
-						Text("Mouse").tag(2)
-						Text("Text").tag(3)
+						Text("2-Key").tag(1)
+						Text("Hold").tag(2)
+						Text("Mouse").tag(3)
+						Text("Text").tag(4)
 					}
 					.pickerStyle(SegmentedPickerStyle())
 
-					if actionKind == 0 {
+					if actionKind == 0 || actionKind == 3 {
 						HStack(spacing: 8) {
 							modChip("CTRL", active: $modCtrl)
 							modChip("SHIFT", active: $modShift)
@@ -923,30 +1304,58 @@ struct WorkTileBuilderSheet: View {
 						}
 					}
 
-					if actionKind == 0 || actionKind == 1 {
-						TextField("Search key (e.g. S, SPACE, F5, NUM1)...", text: $keySearch)
-						ScrollView(.horizontal, showsIndicators: false) {
-							HStack(spacing: 6) {
-								ForEach(filteredKeys) { spec in
-									let active = selectedKey.keyCode == spec.keyCode
-									Button(action: { selectedKey = spec }) {
-										Text(spec.label)
-											.font(.system(size: 12, weight: .bold))
-											.foregroundColor(active ? .white : .primary)
-											.padding(.horizontal, 10)
-											.padding(.vertical, 6)
-											.background(active ? Color.blue : Color.gray.opacity(0.18))
-											.cornerRadius(7)
+					if actionKind == 0 || actionKind == 1 || actionKind == 2 {
+						TextField("Search key (e.g. W, A, S, SPACE, F5, NUM1)...", text: $keySearch)
+						VStack(alignment: .leading, spacing: 4) {
+							Text(actionKind == 1 ? "Key 1: \(selectedKey.label)" : "Selected Key: \(selectedKey.label)")
+								.font(.caption)
+								.foregroundColor(.secondary)
+							ScrollView(.horizontal, showsIndicators: false) {
+								HStack(spacing: 6) {
+									ForEach(filteredKeys) { spec in
+										let active = selectedKey.keyCode == spec.keyCode
+										Button(action: { selectedKey = spec }) {
+											Text(spec.label)
+												.font(.system(size: 12, weight: .bold))
+												.foregroundColor(active ? .white : .primary)
+												.padding(.horizontal, 10)
+												.padding(.vertical, 6)
+												.background(active ? Color.blue : Color.gray.opacity(0.18))
+												.cornerRadius(7)
+										}
+										.buttonStyle(BorderlessButtonStyle())
 									}
-									.buttonStyle(BorderlessButtonStyle())
+								}
+								.padding(.vertical, 2)
+							}
+						}
+
+						if actionKind == 1 {
+							VStack(alignment: .leading, spacing: 4) {
+								Text("Key 2 (Revit / AutoCAD): \(selectedKey2.label) → \(selectedKey.label)\(selectedKey2.label)")
+									.font(.caption)
+									.foregroundColor(.blue)
+								ScrollView(.horizontal, showsIndicators: false) {
+									HStack(spacing: 6) {
+										ForEach(filteredKeys) { spec in
+											let active = selectedKey2.keyCode == spec.keyCode
+											Button(action: { selectedKey2 = spec }) {
+												Text(spec.label)
+													.font(.system(size: 12, weight: .bold))
+													.foregroundColor(active ? .white : .primary)
+													.padding(.horizontal, 10)
+													.padding(.vertical, 6)
+													.background(active ? Color.green : Color.gray.opacity(0.18))
+													.cornerRadius(7)
+											}
+											.buttonStyle(BorderlessButtonStyle())
+										}
+									}
+									.padding(.vertical, 2)
 								}
 							}
-							.padding(.vertical, 2)
 						}
-						Text("Selected Key: \(selectedKey.label)")
-							.font(.caption)
-							.foregroundColor(.secondary)
-					} else if actionKind == 2 {
+					} else if actionKind == 3 {
 						Picker("Hold Mouse Button", selection: $selectedMouse) {
 							Text("Left (LMB)").tag(VirtualMouseButton.left)
 							Text("Right (RMB)").tag(VirtualMouseButton.right)
@@ -959,14 +1368,14 @@ struct WorkTileBuilderSheet: View {
 				}
 
 				Section {
-					Button("Add Tile to \"\(store.activePreset.name)\"") {
-						addTileAndClose()
+					Button(editingTile != nil ? "Save Changes" : "Add Tile to \"\(store.activePreset.name)\"") {
+						saveTileAndClose()
 					}
 					.font(.headline)
-					.disabled(actionKind == 3 && pasteText.isEmpty)
+					.disabled(actionKind == 4 && pasteText.isEmpty)
 				}
 			}
-			.navigationBarTitle(L("work.addTile"), displayMode: .inline)
+			.navigationBarTitle(editingTile != nil ? "Edit Tile" : L("work.addTile"), displayMode: .inline)
 			.navigationBarItems(trailing: Button(L("gp.close")) { isPresented = false })
 		}
 		.navigationViewStyle(StackNavigationViewStyle())
@@ -985,30 +1394,42 @@ struct WorkTileBuilderSheet: View {
 		.buttonStyle(BorderlessButtonStyle())
 	}
 
-	private func addTileAndClose() {
+	private func saveTileAndClose() {
 		let trimmed = tileTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 		let action: WorkShortcutAction
 		let autoTitle: String
 		let subtitle: String
 
+		var mods: [WorkModifier] = []
+		if modCtrl { mods.append(.ctrl) }
+		if modShift { mods.append(.shift) }
+		if modAlt { mods.append(.alt) }
+		if modWin { mods.append(.win) }
+
 		switch actionKind {
 		case 0:
-			var mods: [WorkModifier] = []
-			if modCtrl { mods.append(.ctrl) }
-			if modShift { mods.append(.shift) }
-			if modAlt { mods.append(.alt) }
-			if modWin { mods.append(.win) }
 			action = .keyCombo(modifiers: mods, keyCode: selectedKey.keyCode, keyLabel: selectedKey.label)
 			autoTitle = selectedKey.label
 			subtitle = action.badgeText
 		case 1:
+			let disp = "\(selectedKey.label)\(selectedKey2.label)"
+			action = .keySequence(keyCodes: [selectedKey.keyCode, selectedKey2.keyCode], display: disp)
+			autoTitle = disp
+			subtitle = disp
+		case 2:
 			action = .holdKey(keyCode: selectedKey.keyCode, keyLabel: selectedKey.label)
 			autoTitle = "Hold \(selectedKey.label)"
 			subtitle = "Hold"
-		case 2:
-			action = .holdMouse(selectedMouse)
-			autoTitle = "Hold \(selectedMouse.defaultLabel)"
-			subtitle = "Hold"
+		case 3:
+			if mods.isEmpty {
+				action = .holdMouse(selectedMouse)
+				autoTitle = "Hold \(selectedMouse.defaultLabel)"
+				subtitle = "Hold \(selectedMouse.defaultLabel)"
+			} else {
+				action = .holdModifiedMouse(modifiers: mods, button: selectedMouse)
+				autoTitle = action.badgeText
+				subtitle = action.badgeText
+			}
 		default:
 			action = .textPaste(pasteText)
 			autoTitle = String(pasteText.prefix(10))
@@ -1016,13 +1437,18 @@ struct WorkTileBuilderSheet: View {
 		}
 
 		let tile = WorkShortcutTile(
+			id: editingTile?.id ?? UUID(),
 			title: trimmed.isEmpty ? autoTitle : trimmed,
 			subtitle: subtitle,
 			sfSymbol: selectedIcon,
 			accentHex: selectedHex,
 			action: action
 		)
-		store.addTile(tile)
+		if editingTile != nil {
+			store.updateTile(tile)
+		} else {
+			store.addTile(tile)
+		}
 		isPresented = false
 	}
 }
@@ -1033,6 +1459,7 @@ struct WorkModeOptionsSheet: View {
 	@ObservedObject var store = WorkModeStore.shared
 	@Binding var isPresented: Bool
 	@State private var newPresetName: String = ""
+	@State private var jsonFeedback: String? = nil
 
 	var body: some View {
 		NavigationView {
@@ -1088,7 +1515,7 @@ struct WorkModeOptionsSheet: View {
 					}
 				}
 
-				Section(header: Text("Create New Work Preset")) {
+				Section(header: Text("Create & Share Work Preset")) {
 					TextField("Preset name (e.g. FL Studio, AutoCAD)", text: $newPresetName)
 					Button("Duplicate Current Preset") {
 						store.createPreset(name: newPresetName, copyCurrent: true)
@@ -1097,6 +1524,22 @@ struct WorkModeOptionsSheet: View {
 					Button("Create Blank Preset") {
 						store.createPreset(name: newPresetName, copyCurrent: false)
 						newPresetName = ""
+					}
+					Button("Copy Active Preset JSON to Clipboard") {
+						if let json = store.exportActivePresetJSON() {
+							UIPasteboard.general.string = json
+							jsonFeedback = "Copied \"\(store.activePreset.name)\" JSON!"
+						}
+					}
+					Button("Import Preset JSON from Clipboard") {
+						if let clip = UIPasteboard.general.string, store.importPresetJSON(clip) {
+							jsonFeedback = "Imported preset successfully!"
+						} else {
+							jsonFeedback = "Clipboard has no valid Work Preset JSON."
+						}
+					}
+					if let fb = jsonFeedback {
+						Text(fb).font(.caption).foregroundColor(.blue)
 					}
 					Button("Restore Default Presets") {
 						store.resetPresetsToDefaults()

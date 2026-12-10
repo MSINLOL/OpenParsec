@@ -697,6 +697,22 @@ struct RebindActionChoice: Identifiable {
 			action: .sniperSens(multiplier: 0.45)
 		))
 		list.append(RebindActionChoice(
+			id: "sp_scope20",
+			title: "Optical Scope Zoom (2.0x + Slow Aim)",
+			shortLabel: "SCOPE",
+			category: .special,
+			symbol: "scope",
+			action: .scopeZoom(zoom: 2.0, sensMultiplier: 0.45)
+		))
+		list.append(RebindActionChoice(
+			id: "sp_scope30",
+			title: "Sniper Scope Zoom (3.0x + Ultra Slow)",
+			shortLabel: "SCOPE3",
+			category: .special,
+			symbol: "scope",
+			action: .scopeZoom(zoom: 3.0, sensMultiplier: 0.30)
+		))
+		list.append(RebindActionChoice(
 			id: "sp_sniper25",
 			title: "Ultra Sniper Aim (25%)",
 			shortLabel: "SNIPE",
@@ -1388,11 +1404,59 @@ struct ControlPrecisionInspectorSheet: View {
 						.foregroundColor(.secondary)
 				}
 
-				if case .gamepadTrigger = item.action {
-					Toggle("Analog Trigger Slide (0–100%)", isOn: Binding(
+				let isTriggerOrPedal: Bool = {
+					if case .gamepadTrigger = item.action { return true }
+					return item.shape == .pedal || item.triggerTravelMode == .dualGasBrake
+				}()
+				if isTriggerOrPedal {
+					Toggle(L("gp.pedalAnalog"), isOn: Binding(
 						get: { item.analogTriggerSlide },
 						set: { v in update { $0.analogTriggerSlide = v } }
 					))
+
+					if item.analogTriggerSlide {
+						Picker("Travel Mode", selection: Binding(
+							get: { item.triggerTravelMode },
+							set: { v in update { $0.triggerTravelMode = v } }
+						)) {
+							ForEach(VirtualTriggerTravelMode.allCases, id: \.self) { m in
+								Text(m.displayName).tag(m)
+							}
+						}
+						.pickerStyle(SegmentedPickerStyle())
+
+						Picker("Pedal Curve", selection: Binding(
+							get: { item.triggerCurve },
+							set: { v in update { $0.triggerCurve = v } }
+						)) {
+							ForEach(VirtualTriggerCurve.allCases, id: \.self) { c in
+								Text(c.displayName).tag(c)
+							}
+						}
+						.pickerStyle(SegmentedPickerStyle())
+
+						if item.triggerTravelMode == .smoothRamp {
+							VStack(alignment: .leading) {
+								HStack {
+									Text("Ramp Time (0 → 100%)")
+									Spacer()
+									Text(String(format: "%.2fs", item.triggerRampSeconds)).foregroundColor(.secondary)
+								}
+								Slider(value: Binding(get: { item.triggerRampSeconds }, set: { v in update { $0.triggerRampSeconds = v } }), in: 0.25...2.5, step: 0.05)
+							}
+						}
+
+						Toggle("Haptic Detents (50% & 100% Kickdown)", isOn: Binding(
+							get: { item.triggerHapticDetents },
+							set: { v in update { $0.triggerHapticDetents = v } }
+						))
+
+						Text(item.triggerTravelMode == .dualGasBrake
+							 ? "Center = 0%, slide UP for RT Gas (0–100%), DOWN for LT Brake (0–100%). Swipe sideways to lock cruise %."
+							 : "0–100% analog travel with live gauge & %. In Swipe-Lock, swipe sideways to lock cruise at current %!")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					}
 				}
 
 				Toggle(L("gp.turbo"), isOn: Binding(
@@ -1408,6 +1472,64 @@ struct ControlPrecisionInspectorSheet: View {
 							Text("\(Int(round(item.turboHz))) Hz").foregroundColor(.secondary)
 						}
 						Slider(value: Binding(get: { item.turboHz }, set: { v in update { $0.turboHz = v } }), in: 3.0...20.0, step: 1.0)
+					}
+				}
+			}
+
+			Section(header: Text(L("gp.scopeZoom"))) {
+				if case .scopeZoom(let curZ, let curS) = item.action {
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Zoom Magnification")
+							Spacer()
+							Text(String(format: "%.1fx", curZ)).foregroundColor(.secondary)
+						}
+						Slider(value: Binding(
+							get: { curZ },
+							set: { v in update { $0.action = .scopeZoom(zoom: v, sensMultiplier: curS) } }
+						), in: 1.4...3.5, step: 0.1)
+					}
+					VStack(alignment: .leading) {
+						HStack {
+							Text("Aim Sensitivity")
+							Spacer()
+							Text("\(Int(round(curS * 100)))%").foregroundColor(.secondary)
+						}
+						Slider(value: Binding(
+							get: { curS },
+							set: { v in update { $0.action = .scopeZoom(zoom: curZ, sensMultiplier: v) } }
+						), in: 0.20...0.85, step: 0.05)
+					}
+					Toggle("Show Scope Reticle & Vignette", isOn: Binding(
+						get: { item.scopeShowReticle },
+						set: { v in update { $0.scopeShowReticle = v } }
+					))
+				} else {
+					Toggle("Auto-Scope Zoom While Held", isOn: Binding(
+						get: { item.scopeZoomOnHold },
+						set: { v in update { $0.scopeZoomOnHold = v } }
+					))
+					if item.scopeZoomOnHold {
+						VStack(alignment: .leading) {
+							HStack {
+								Text("Zoom Magnification")
+								Spacer()
+								Text(String(format: "%.1fx", item.scopeZoomScale)).foregroundColor(.secondary)
+							}
+							Slider(value: Binding(get: { item.scopeZoomScale }, set: { v in update { $0.scopeZoomScale = v } }), in: 1.4...3.5, step: 0.1)
+						}
+						VStack(alignment: .leading) {
+							HStack {
+								Text("Aim Sensitivity")
+								Spacer()
+								Text("\(Int(round(item.scopeSensMultiplier * 100)))%").foregroundColor(.secondary)
+							}
+							Slider(value: Binding(get: { item.scopeSensMultiplier }, set: { v in update { $0.scopeSensMultiplier = v } }), in: 0.20...0.85, step: 0.05)
+						}
+						Toggle("Show Scope Reticle & Vignette", isOn: Binding(
+							get: { item.scopeShowReticle },
+							set: { v in update { $0.scopeShowReticle = v } }
+						))
 					}
 				}
 			}
@@ -1849,7 +1971,127 @@ struct AddVirtualControlSheet: View {
 
 	private var gamepadButtonsList: some View {
 		List {
-			Section(header: Text("Triggers (Analog + Auto/Swipe-Lock Ready)")) {
+			Section(header: Text("Analog Pedals & Triggers (v6)")) {
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .button,
+						label: "GAS",
+						x: 0.88,
+						y: 0.68,
+						scale: 1.12,
+						action: .gamepadTrigger(.rt),
+						shape: .pedal,
+						accentHex: "#34C759",
+						behavior: .swipeLock,
+						analogTriggerSlide: true,
+						triggerTravelMode: .slider,
+						triggerCurve: .softDrift,
+						triggerHapticDetents: true
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text("Analog Gas Pedal (0–100% Slider + Cruise)").fontWeight(.semibold)
+							Text("Soft/Drift curve, live %, swipe sideways for cruise control")
+								.font(.caption).foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .button,
+						label: "BRAKE",
+						x: 0.77,
+						y: 0.70,
+						scale: 1.06,
+						action: .gamepadTrigger(.lt),
+						shape: .pedal,
+						accentHex: "#FF453A",
+						behavior: .hold,
+						analogTriggerSlide: true,
+						triggerTravelMode: .slider,
+						triggerCurve: .softDrift,
+						triggerHapticDetents: true
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text("Analog Brake Pedal (0–100% Slider)").fontWeight(.semibold)
+							Text("Smooth progressive trail-braking with live gauge")
+								.font(.caption).foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .button,
+						label: "GAS/BRK",
+						x: 0.88,
+						y: 0.66,
+						scale: 1.18,
+						action: .gamepadTrigger(.rt),
+						shape: .pedal,
+						accentHex: "#5AC8FA",
+						behavior: .swipeLock,
+						analogTriggerSlide: true,
+						triggerTravelMode: .dualGasBrake,
+						triggerCurve: .softDrift,
+						triggerHapticDetents: true
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text("Dual 1-Finger Gas / Brake Pedal").fontWeight(.semibold)
+							Text("Center = 0%, slide UP = Gas (RT), slide DOWN = Brake (LT)")
+								.font(.caption).foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .button,
+						label: "RAMP RT",
+						x: 0.86,
+						y: 0.22,
+						action: .gamepadTrigger(.rt),
+						shape: .pill,
+						accentHex: "#34C759",
+						behavior: .hold,
+						analogTriggerSlide: true,
+						triggerTravelMode: .smoothRamp,
+						triggerCurve: .softDrift,
+						triggerRampSeconds: 0.90,
+						triggerHapticDetents: true
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text("Smooth Ramp Gas Trigger (Auto 0→100%)")
+							Text("Hold to smoothly accelerate 0→100% without wheelspin")
+								.font(.caption).foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+
 				ForEach(VirtualTriggerSide.allCases, id: \.self) { side in
 					Button(action: {
 						let item = VirtualControlItem(
@@ -2069,7 +2311,7 @@ struct AddVirtualControlSheet: View {
 							x: 0.5,
 							y: 0.5,
 							floatingStick: true,
-							autoSprintEnabled: mode != .rightStick
+							autoSprintEnabled: false
 						)
 						store.addControl(item)
 						isPresented = false
@@ -2223,6 +2465,33 @@ struct AddVirtualControlSheet: View {
 			}
 
 			Section(header: Text("Special Gaming Controls")) {
+				Button(action: {
+					let item = VirtualControlItem(
+						kind: .button,
+						label: "SCOPE",
+						x: 0.68,
+						y: 0.34,
+						action: .scopeZoom(zoom: 2.0, sensMultiplier: 0.45),
+						shape: .ring,
+						accentHex: "#5AC8FA",
+						sfSymbol: "scope",
+						scopeShowReticle: true
+					)
+					store.addControl(item)
+					isPresented = false
+				}) {
+					HStack {
+						VStack(alignment: .leading) {
+							Text(L("gp.scopeZoom")).fontWeight(.semibold)
+							Text("Zooms screen center 2.0x + slows aim + clean reticle while held")
+								.font(.caption)
+								.foregroundColor(.secondary)
+						}
+						Spacer()
+						Image(systemName: "plus.circle")
+					}
+				}
+
 				Button(action: {
 					let item = VirtualControlItem(
 						kind: .button,
@@ -2565,6 +2834,28 @@ struct GamepadProfileOptionsSheet: View {
 						set: { val in var p = store.activeProfile; p.globalOpacity = val; store.activeProfile = p }
 					),
 					in: 0.20...1.0
+				)
+			}
+
+			VStack(alignment: .leading) {
+				HStack {
+					Text(L("gp.masterScale"))
+					Spacer()
+					Text("\(Int(round(store.activeProfile.masterScale * 100)))%").foregroundColor(.secondary)
+					if abs(store.activeProfile.masterScale - 1.0) > 0.02 {
+						Button("100%") {
+							var p = store.activeProfile; p.masterScale = 1.0; store.activeProfile = p
+						}
+						.font(.caption)
+						.buttonStyle(BorderlessButtonStyle())
+					}
+				}
+				Slider(
+					value: Binding(
+						get: { store.activeProfile.masterScale },
+						set: { val in var p = store.activeProfile; p.masterScale = val; store.activeProfile = p }
+					),
+					in: 0.70...1.30
 				)
 			}
 
