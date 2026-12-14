@@ -197,11 +197,17 @@ class ParsecSDKBridge: ParsecService {
 			let json = JSONEncoder()
 			var jsonData = try json.encode(reservedCfg)
 			jsonData.append(0)
+			var parsecCfg = ParsecConfig(
+				upnp: ConnectionOptimizer.shared.effectiveUpnpFlag,
+				clientPort: Int32(SettingsHandler.customClientPort),
+				hostPort: 0
+			)
+			appNote("[init] upnp=\(parsecCfg.upnp) clientPort=\(parsecCfg.clientPort)")
 			jsonData.withUnsafeBytes { (jsonStrBPtr: UnsafeRawBufferPointer) in
 				guard let jsonStrPtr = jsonStrBPtr.baseAddress else {
 					return
 				}
-				ParsecInit(ParsecSDKBridge.PARSEC_VER, nil, jsonStrPtr, &_parsec)
+				ParsecInit(ParsecSDKBridge.PARSEC_VER, &parsecCfg, jsonStrPtr, &_parsec)
 			}
 
 		} catch {
@@ -226,19 +232,23 @@ class ParsecSDKBridge: ParsecService {
 
 		var parsecClientCfg = ParsecClientConfig()
 		let useH265 = ConnectionOptimizer.shared.effectiveUseH265
+		let targetRes = ConnectionOptimizer.shared.recommendedResolution()
+		let targetProto = ConnectionOptimizer.shared.effectiveProtocol
+		netProtocol = targetProto
+		appNote("[connect-cfg] proto=\(ConnectionOptimizer.shared.activeProtocolName) h265=\(useH265) res=\(targetRes.width)x\(targetRes.height)")
+
 		parsecClientCfg.video.0.decoderIndex = 1
-        // Use saved resolution from SettingsHandler
-		parsecClientCfg.video.0.resolutionX = Int32(SettingsHandler.resolution.width)
-		parsecClientCfg.video.0.resolutionY = Int32(SettingsHandler.resolution.height)
+		parsecClientCfg.video.0.resolutionX = Int32(targetRes.width)
+		parsecClientCfg.video.0.resolutionY = Int32(targetRes.height)
 		parsecClientCfg.video.0.decoderH265 = useH265
 
 		parsecClientCfg.video.1.decoderIndex = 1
-		parsecClientCfg.video.1.resolutionX = Int32(SettingsHandler.resolution.width)
-		parsecClientCfg.video.1.resolutionY = Int32(SettingsHandler.resolution.height)
+		parsecClientCfg.video.1.resolutionX = Int32(targetRes.width)
+		parsecClientCfg.video.1.resolutionY = Int32(targetRes.height)
 		parsecClientCfg.video.1.decoderH265 = useH265
 
 		parsecClientCfg.mediaContainer = 0
-		parsecClientCfg.protocol = 1
+		parsecClientCfg.protocol = targetProto
 		// parsecClientCfg.secret = ""
 		parsecClientCfg.pngCursor = false
 
@@ -435,8 +445,9 @@ class ParsecSDKBridge: ParsecService {
 						if DataManager.model.hostDefaultBitrate == 0 {
 							DataManager.model.hostDefaultBitrate = DataManager.model.bitrate
 						}
-						DataManager.model.resolutionX = SettingsHandler.resolution.width
-						DataManager.model.resolutionY = SettingsHandler.resolution.height
+						let targetRes = ConnectionOptimizer.shared.recommendedResolution()
+						DataManager.model.resolutionX = targetRes.width
+						DataManager.model.resolutionY = targetRes.height
 						DataManager.model.constantFps = SettingsHandler.constantFps
 						let recommendedMbps = ConnectionOptimizer.shared.recommendedBitrateMbps()
 						if recommendedMbps > 0 {
@@ -527,15 +538,17 @@ class ParsecSDKBridge: ParsecService {
 
 		var parsecClientCfg = ParsecClientConfig()
 		let useH265 = ConnectionOptimizer.shared.effectiveUseH265
+		let targetRes = ConnectionOptimizer.shared.recommendedResolution()
+		netProtocol = ConnectionOptimizer.shared.effectiveProtocol
 
 		parsecClientCfg.video.0.decoderIndex = 1
-		parsecClientCfg.video.0.resolutionX = 0
-		parsecClientCfg.video.0.resolutionY = 0
+		parsecClientCfg.video.0.resolutionX = Int32(targetRes.width)
+		parsecClientCfg.video.0.resolutionY = Int32(targetRes.height)
 		parsecClientCfg.video.0.decoderH265 = useH265
 
 		parsecClientCfg.video.1.decoderIndex = 1
-		parsecClientCfg.video.1.resolutionX = 0
-		parsecClientCfg.video.1.resolutionY = 0
+		parsecClientCfg.video.1.resolutionX = Int32(targetRes.width)
+		parsecClientCfg.video.1.resolutionY = Int32(targetRes.height)
 		parsecClientCfg.video.1.decoderH265 = useH265
 
 		parsecClientCfg.mediaContainer = mediaContainer

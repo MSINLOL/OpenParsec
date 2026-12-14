@@ -161,12 +161,12 @@ struct ParsecStatusBar: View {
 			let lost = Date().timeIntervalSince(networkFailureSince!)
 			let justResumed = Date().timeIntervalSince(ParsecBackgroundManager.shared.resumedAt ?? .distantPast) < 10
 			connectionLost = true
-			if lost >= 3 || justResumed {
+			if lost >= SettingsHandler.networkFailReconnectSec || justResumed {
 				networkFailureSince = nil
 				connectionLost = false
 				ParsecBackgroundManager.shared.resumedAt = nil
 				status = NETWORK_ERR_INTERRUPTED
-				appNote("[stream] network failure held, treating it as a lost connection")
+				appNote("[stream] network failure held (\(String(format: "%.1f", lost))s), reconnecting")
 			}
 		} else {
 			networkFailureSince = nil
@@ -232,7 +232,10 @@ struct ParsecStatusBar: View {
 						return
 					}
 					mgr.reconnectAttempts += 1
-					appNote("[reconnect] attempt \(mgr.reconnectAttempts)/\(maxRetries) after status \(status.rawValue)\(setupFailure.map { ", sdk setup failed: \($0)" } ?? "")")
+					if mgr.reconnectAttempts >= 2 && SettingsHandler.transportProtocol == .autoBudToSctp {
+						ConnectionOptimizer.shared.engageSctpFallback()
+					}
+					appNote("[reconnect] attempt \(mgr.reconnectAttempts)/\(maxRetries) (\(ConnectionOptimizer.shared.activeProtocolName)) after status \(status.rawValue)\(setupFailure.map { ", sdk setup failed: \($0)" } ?? "")")
 					isReconnecting = true
 					parsecViewController?.resetKeyState()
 					CParsec.reconnect(peerId)
@@ -277,9 +280,10 @@ struct ParsecStatusBar: View {
 			}
 		}
 
-		// Always publish live telemetry for Mini Gaming Stats Badge & Anti-Lag Adaptive Bitrate
-		let netMs = Double(pcs.`self`.metrics.0.networkLatency)
-		let curMbps = Double(pcs.`self`.metrics.0.bitrate)
+		// Always publish live telemetry for Mini Gaming Stats Badge & Anti-Lag v2 (Packet Loss + Jitter)
+		let m = pcs.`self`.metrics.0
+		let netMs = Double(m.networkLatency)
+		let curMbps = Double(m.bitrate)
 		StreamTelemetry.shared.networkMs = netMs
 		StreamTelemetry.shared.drawFps = Int(round(CParsec.drawRate))
 		StreamTelemetry.shared.bitrateMbps = curMbps
@@ -287,8 +291,12 @@ struct ParsecStatusBar: View {
 
 		ConnectionOptimizer.shared.ingestMetrics(
 			networkMs: netMs,
-			queuedFrames: pcs.`self`.metrics.0.queuedFrames,
+			queuedFrames: m.queuedFrames,
 			currentBitrateMbps: curMbps,
+			packetsSent: m.packetsSent,
+			fastRTs: m.fastRTs,
+			slowRTs: m.slowRTs,
+			codecH265: pcs.decoder.0.h265,
 			networkFailure: pcs.networkFailure
 		)
 
@@ -355,6 +363,7 @@ struct ParsecView: View {
 	@State var pipAtOpen: Bool = false
 	@State var resolutionAtOpen: ParsecResolution = .client
 	@State var bitrateAtOpen: Int = 0
+	@State var protocolAtOpen: TransportProtocolMode = .autoBudToSctp
 	@State var waitingForNetwork: Bool = false
 	@State var waitingForStream: Bool = false
 
@@ -798,6 +807,9 @@ struct ParsecView: View {
 
 	var menuPanel: some View {
 		VStack(spacing: 3) {
+			if !settingsStore.hideAllStats {
+				networkDiagnosticsCard
+			}
 			ScrollView {
 				VStack(spacing: 3) {
 					Group {
@@ -939,6 +951,17 @@ struct ParsecView: View {
 							showDictationBar = true
 						}) {
 							Text("🎤 \(L("menu.dictate"))")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							showMenu = false
+							switchTransportProtocolAndReconnect()
+						}) {
+							Text("📡 \(L("net.switchProto")): \(optimizer.activeProtocolName) → \(optimizer.effectiveProtocol == 2 ? "BUD" : "SCTP")")
+								.font(.system(size: 13, weight: .semibold))
+								.foregroundColor(accent)
 								.padding(8)
 								.frame(maxWidth: .infinity)
 								.multilineTextAlignment(.center)
@@ -1236,12 +1259,61 @@ struct ParsecView: View {
 		parsecViewController.setKeyboardVisible(showKeyboard)
 	}
 
+	var networkDiagnosticsCard: some View {
+		let qColor: Color = optimizer.connectionQuality == 2 ? .green : (optimizer.connectionQuality == 1 ? .yellow : .red)
+		let qLabel: String = optimizer.connectionQuality == 2 ? L("net.diag.good") : (optimizer.connectionQuality == 1 ? L("net.diag.fair") : L("net.diag.bad"))
+		return VStack(spacing: 4) {
+			HStack(spacing: 5) {
+				Circle()
+					.fill(qColor)
+					.frame(width: 7, height: 7)
+				Text("\(optimizer.activeProfileTag) • \(optimizer.activeProtocolName) • \(optimizer.currentCodecTag)")
+					.font(.system(size: 10, weight: .bold))
+					.lineLimit(1)
+				Spacer()
+				Text(qLabel)
+					.font(.system(size: 10, weight: .bold))
+					.foregroundColor(qColor)
+			}
+			HStack(spacing: 6) {
+				Text("\(Int(round(optimizer.currentPingMs)))ms")
+				Text("•").opacity(0.4)
+				Text("\(L("net.diag.jitter")) \(Int(round(optimizer.jitterMs)))ms")
+				Text("•").opacity(0.4)
+				Text("\(L("net.diag.loss")) \(String(format: "%.1f%%", optimizer.packetLossPercent))")
+					.foregroundColor(optimizer.packetLossPercent >= 2.0 ? .red : (optimizer.packetLossPercent >= 0.8 ? .yellow : settingsStore.appTheme.foreground))
+			}
+			.font(.system(size: 9.5, weight: .medium, design: .monospaced))
+			.frame(maxWidth: .infinity, alignment: .leading)
+		}
+		.padding(.horizontal, 10)
+		.padding(.vertical, 7)
+		.background(Color.black.opacity(0.28))
+		.overlay(
+			Rectangle()
+				.fill(accent.opacity(0.22))
+				.frame(height: 0.8),
+			alignment: .bottom
+		)
+	}
+
+	func switchTransportProtocolAndReconnect() {
+		if optimizer.effectiveProtocol == 2 {
+			SettingsHandler.transportProtocol = .bud
+			ConnectionOptimizer.shared.clearSctpFallback()
+		} else {
+			SettingsHandler.transportProtocol = .sctp
+		}
+		reconnectToApply()
+	}
+
 	func openSettings() {
 		decoderAtOpen = SettingsHandler.decoder
 		fpsAtOpen = SettingsHandler.preferredFramesPerSecond
 		pipAtOpen = SettingsHandler.enablePiP
 		resolutionAtOpen = SettingsHandler.resolution
 		bitrateAtOpen = SettingsHandler.bitrate
+		protocolAtOpen = SettingsHandler.transportProtocol
 		showMenu = false
 		if showKeyboard { toggleKeyboard() }
 		withAnimation(.easeInOut(duration: 0.24)) { showSettings = true }
@@ -1281,7 +1353,10 @@ struct ParsecView: View {
 		if SettingsHandler.enablePiP != pipAtOpen {
 			ParsecBackgroundManager.shared.reconnectPending = true
 			disconnect()
-		} else if SettingsHandler.decoder != decoderAtOpen {
+		} else if SettingsHandler.decoder != decoderAtOpen || SettingsHandler.transportProtocol != protocolAtOpen {
+			if SettingsHandler.transportProtocol != .autoBudToSctp {
+				ConnectionOptimizer.shared.clearSctpFallback()
+			}
 			reconnectToApply()
 		}
 	}

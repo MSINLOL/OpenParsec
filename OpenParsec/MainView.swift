@@ -118,13 +118,17 @@ struct MainView: View {
 					// Hosts page
 					ScrollView(.vertical) {
 						VStack {
-							// Live Connection Booster status badge (Wi-Fi vs 4G/5G + Bitrate + H.265)
-							HStack(spacing: 6) {
+							// Live Connection Booster status badge (Wi-Fi vs 4G/5G + Res + Bitrate + H.265 + BUD/SCTP)
+							HStack(spacing: 5) {
 								Image(systemName: optimizer.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
 									.font(.system(size: 11, weight: .bold))
 									.foregroundColor(accent)
 								Text(optimizer.isOnCellular ? "4G/5G" : "Wi-Fi")
 									.font(.system(size: 11, weight: .bold))
+								if optimizer.isOnCellular, let badge = settingsStore.cellularResolution.shortBadge, settingsStore.autoNetworkProfiles {
+									Text("• \(badge)")
+										.font(.system(size: 11, weight: .semibold))
+								}
 								Text("•")
 									.opacity(0.45)
 								Text(optimizer.recommendedBitrateMbps() > 0 ? "\(optimizer.recommendedBitrateMbps()) Mbps" : L("settings.hostDefault"))
@@ -134,10 +138,11 @@ struct MainView: View {
 								Text(optimizer.effectiveUseH265 ? "H.265" : "H.264")
 									.font(.system(size: 11, weight: .bold))
 									.foregroundColor(accent)
-								if settingsStore.adaptiveBitrateEnabled {
-									Text("• ⚡")
-										.font(.system(size: 11))
-								}
+								Text("•")
+									.opacity(0.45)
+								Text(settingsStore.transportProtocol.shortLabel)
+									.font(.system(size: 10, weight: .bold))
+									.foregroundColor(accent)
 							}
 							.foregroundColor(theme.foreground.opacity(0.88))
 							.padding(.horizontal, 12)
@@ -455,8 +460,8 @@ struct MainView: View {
 					Text(waitingForApproval
 						 ? "Waiting for \(connectingToName) to approve you..."
 						 : (connectAttemptCount > 1
-							? "\(L("main.connecting")) \(connectingToName) (\(L("main.attempt")) \(connectAttemptCount)/3)..."
-							: "\(L("main.connecting")) \(connectingToName)..."))
+							? "\(L("main.connecting")) \(connectingToName) (\(L("main.attempt")) \(connectAttemptCount)/3 • \(optimizer.activeProtocolName))..."
+							: "\(L("main.connecting")) \(connectingToName) (\(optimizer.activeProtocolName))..."))
 						.font(.system(size: 16, weight: .medium))
 						.foregroundColor(.white)
 						.multilineTextAlignment(.center)
@@ -829,6 +834,10 @@ struct MainView: View {
 		CParsec.disconnect()
 		if connectAttemptCount < 3 {
 			connectAttemptCount += 1
+			// Smart Auto-Fallback: if attempt 1 failed over BUD (e.g. strict CGNAT/DPI), try SCTP WebRTC on attempt 2!
+			if connectAttemptCount == 2 && SettingsHandler.transportProtocol == .autoBudToSctp {
+				ConnectionOptimizer.shared.engageSctpFallback()
+			}
 			connectTo(who, retried: true)
 			return
 		}
@@ -838,6 +847,7 @@ struct MainView: View {
 			waitingForApproval = false
 			connectAttemptCount = 1
 		}
+		ConnectionOptimizer.shared.clearSctpFallback()
 		baseAlertText = "\(who.hostname) didn't answer the connection request"
 		showBaseAlert = true
 	}

@@ -185,7 +185,65 @@ enum KeyboardInputMode: String, CaseIterable, Hashable {
 	}
 }
 
-// MARK: - Smart Connection Optimizer (Auto Wi-Fi / 4G-5G Profiles + Anti-Lag Adaptive Bitrate)
+// MARK: - Network Pro Transport & Cellular Resolution Presets (v7.5)
+
+enum TransportProtocolMode: String, CaseIterable, Hashable {
+	case autoBudToSctp  // Try low-latency BUD first, auto-fallback to SCTP WebRTC on NAT/DPI failure
+	case bud            // Force Parsec BUD (lowest latency on clean networks)
+	case sctp           // Force SCTP (WebRTC data channels - better on strict CGNAT / mobile DPI)
+
+	var displayName: String {
+		switch self {
+		case .autoBudToSctp: return L("net.proto.auto")
+		case .bud: return "BUD (Low Latency)"
+		case .sctp: return "SCTP (WebRTC / NAT)"
+		}
+	}
+
+	var shortLabel: String {
+		switch self {
+		case .autoBudToSctp: return "Auto"
+		case .bud: return "BUD"
+		case .sctp: return "SCTP"
+		}
+	}
+}
+
+enum CellularResolutionPreset: String, CaseIterable, Hashable {
+	case sameAsWifi
+	case p720
+	case p900
+	case p1080
+
+	var displayName: String {
+		switch self {
+		case .sameAsWifi: return L("net.cellRes.same")
+		case .p720: return "720p (1280×720 • 4G Eco)"
+		case .p900: return "900p (1600×900)"
+		case .p1080: return "1080p (1920×1080)"
+		}
+	}
+
+	var shortBadge: String? {
+		switch self {
+		case .sameAsWifi: return nil
+		case .p720: return "720p"
+		case .p900: return "900p"
+		case .p1080: return "1080p"
+		}
+	}
+
+	var dimensions: (width: Int, height: Int)? {
+		switch self {
+		case .sameAsWifi: return nil
+		case .p720: return (1280, 720)
+		case .p900: return (1600, 900)
+		case .p1080: return (1920, 1080)
+		}
+	}
+}
+
+// MARK: - Smart Connection Optimizer v2 (Network Pro: Packet Loss Anti-Lag, BUD/SCTP, 4G 720p, Frame Drain)
 
 final class ConnectionOptimizer: ObservableObject {
 	static let shared = ConnectionOptimizer()
@@ -193,18 +251,85 @@ final class ConnectionOptimizer: ObservableObject {
 	@Published var activeProfileTag: String = "Wi-Fi"
 	@Published var adaptiveOverrideMbps: Int? = nil
 	@Published var statusNotice: String? = nil
+	@Published var fallbackToSctpActive: Bool = false
+
+	// Live diagnostics metrics (updated every 0.5s)
+	@Published var packetLossPercent: Double = 0.0
+	@Published var jitterMs: Double = 0.0
+	@Published var currentPingMs: Double = 0.0
+	@Published var currentQueuedFrames: UInt32 = 0
+	@Published var currentBitrateMbps: Double = 0.0
+	@Published var currentCodecTag: String = "H.265"
+	@Published var connectionQuality: Int = 2 // 2 = Good (Green), 1 = Fair (Yellow), 0 = Lagging (Red)
+	@Published var droppedStaleFrames: Int = 0
+
+	private let renderLock = NSLock()
+	private var _drainStaleFrames: Bool = false
+	private var _droppedCounter: Int = 0
 
 	private var badTicks: Int = 0
+	private var severeTicks: Int = 0
 	private var goodTicks: Int = 0
 	private var lastAdjustTime: CFTimeInterval = 0
 	private var lastKnownCellular: Bool? = nil
 	private var baseTargetBitrate: Int = 0
+	private var emergency720pActive: Bool = false
 	private var noticeWorkItem: DispatchWorkItem?
+
+	// Packet loss & jitter delta state
+	private var hasPrevMetrics: Bool = false
+	private var prevPacketsSent: UInt32 = 0
+	private var prevFastRTs: UInt32 = 0
+	private var prevSlowRTs: UInt32 = 0
+	private var prevPingMs: Double = 0
 
 	private init() {}
 
 	var isOnCellular: Bool {
 		NetworkWatcher.shared.interfaceDescription.lowercased().contains("cellular")
+	}
+
+	/// Thread-safe flag read directly by ParsecMetalRenderer render thread to skip queued stale frames.
+	var shouldDrainStaleFrames: Bool {
+		renderLock.lock()
+		let v = _drainStaleFrames
+		renderLock.unlock()
+		return v
+	}
+
+	func recordDroppedStaleFrame() {
+		renderLock.lock()
+		_droppedCounter += 1
+		let c = _droppedCounter
+		renderLock.unlock()
+		if c % 3 == 1 {
+			DispatchQueue.main.async { [weak self] in
+				self?.droppedStaleFrames = c
+			}
+		}
+	}
+
+	/// Effective ParsecProtocol raw value (1 = BUD, 2 = SCTP) respecting manual choice & auto-fallback.
+	var effectiveProtocol: Int32 {
+		switch SettingsHandler.transportProtocol {
+		case .bud: return 1
+		case .sctp: return 2
+		case .autoBudToSctp: return fallbackToSctpActive ? 2 : 1
+		}
+	}
+
+	var activeProtocolName: String {
+		effectiveProtocol == 2 ? "SCTP" : "BUD"
+	}
+
+	func engageSctpFallback() {
+		guard SettingsHandler.transportProtocol == .autoBudToSctp, !fallbackToSctpActive else { return }
+		fallbackToSctpActive = true
+		appNote("[network-pro] switching transport to SCTP (WebRTC) fallback")
+	}
+
+	func clearSctpFallback() {
+		fallbackToSctpActive = false
 	}
 
 	/// Recommended decoder preference taking Wi-Fi vs 4G/5G H.265 optimization into account.
@@ -213,6 +338,18 @@ final class ConnectionOptimizer: ObservableObject {
 			return true
 		}
 		return SettingsHandler.decoder == .h265
+	}
+
+	/// Recommended stream resolution (auto 720p/900p on 4G/5G when enabled to slash jitter & traffic).
+	func recommendedResolution() -> (width: Int, height: Int) {
+		if emergency720pActive {
+			return (1280, 720)
+		}
+		if SettingsHandler.autoNetworkProfiles && isOnCellular,
+		   let dims = SettingsHandler.cellularResolution.dimensions {
+			return dims
+		}
+		return (SettingsHandler.resolution.width, SettingsHandler.resolution.height)
 	}
 
 	/// Recommended target bitrate based on current network interface (Wi-Fi vs Cellular).
@@ -232,6 +369,14 @@ final class ConnectionOptimizer: ObservableObject {
 		return SettingsHandler.frameRate
 	}
 
+	/// Recommended UPnP flag for ParsecInit (disabled on 4G/5G when Smart UPnP is on to speed up handshake).
+	var effectiveUpnpFlag: Int32 {
+		if SettingsHandler.smartUpnp {
+			return isOnCellular ? 0 : 1
+		}
+		return 1
+	}
+
 	/// Called when a stream connects or changes network interface to apply Wi-Fi / 4G-5G preset cleanly.
 	func applyNetworkProfileIfNeeded(force: Bool = false) {
 		let cellular = isOnCellular
@@ -244,10 +389,13 @@ final class ConnectionOptimizer: ObservableObject {
 		if !force && lastKnownCellular == cellular { return }
 		lastKnownCellular = cellular
 		adaptiveOverrideMbps = nil
+		emergency720pActive = false
 		badTicks = 0
+		severeTicks = 0
 		goodTicks = 0
 
 		let targetMbps = recommendedBitrateMbps()
+		let targetRes = recommendedResolution()
 		baseTargetBitrate = targetMbps
 
 		DispatchQueue.main.async {
@@ -256,16 +404,75 @@ final class ConnectionOptimizer: ObservableObject {
 				DataManager.model.bitrate = effectiveBitrate
 				WorkModeStore.shared.currentBitrateMbps = targetMbps
 			}
+			DataManager.model.resolutionX = targetRes.width
+			DataManager.model.resolutionY = targetRes.height
 			CParsec.updateHostVideoConfig()
 			let label = cellular ? "4G/5G" : "Wi-Fi"
 			let mbpsText = targetMbps > 0 ? "\(targetMbps) Mbps" : "Auto"
-			self.showNotice("📶 \(label): \(mbpsText)")
+			let resSuffix = (cellular ? SettingsHandler.cellularResolution.shortBadge.map { " • \($0)" } : nil) ?? ""
+			self.showNotice("📶 \(label)\(resSuffix): \(mbpsText) • \(self.activeProtocolName)")
 		}
 	}
 
-	/// Called every 0.5s from ParsecStatusBar.poll() with real-time Parsec SDK metrics.
-	func ingestMetrics(networkMs: Double, queuedFrames: UInt32, currentBitrateMbps: Double, networkFailure: Bool) {
+	/// Called every 0.5s from ParsecStatusBar.poll() with full Parsec SDK metrics including packet retransmissions.
+	func ingestMetrics(
+		networkMs: Double,
+		queuedFrames: UInt32,
+		currentBitrateMbps: Double,
+		packetsSent: UInt32 = 0,
+		fastRTs: UInt32 = 0,
+		slowRTs: UInt32 = 0,
+		codecH265: Bool = true,
+		networkFailure: Bool
+	) {
 		let cellular = isOnCellular
+		activeProfileTag = cellular ? "4G/5G" : "Wi-Fi"
+		currentPingMs = networkMs
+		currentQueuedFrames = queuedFrames
+		self.currentBitrateMbps = currentBitrateMbps
+		currentCodecTag = codecH265 ? "H.265" : "H.264"
+
+		// Compute per-tick packet loss & jitter deltas
+		var dSlow: UInt32 = 0
+		var dFast: UInt32 = 0
+		var dPkts: UInt32 = 0
+		if hasPrevMetrics && packetsSent >= prevPacketsSent && slowRTs >= prevSlowRTs && fastRTs >= prevFastRTs {
+			dPkts = packetsSent - prevPacketsSent
+			dSlow = slowRTs - prevSlowRTs
+			dFast = fastRTs - prevFastRTs
+			let instantLoss: Double
+			if dPkts > 0 {
+				instantLoss = min(100.0, (Double(dSlow) + Double(dFast) * 0.35) / Double(dPkts) * 100.0)
+			} else {
+				instantLoss = networkFailure ? 15.0 : 0.0
+			}
+			packetLossPercent = packetLossPercent * 0.55 + instantLoss * 0.45
+
+			let instantJitter = abs(networkMs - prevPingMs)
+			jitterMs = jitterMs * 0.65 + instantJitter * 0.35
+		} else {
+			hasPrevMetrics = true
+		}
+		prevPacketsSent = packetsSent
+		prevFastRTs = fastRTs
+		prevSlowRTs = slowRTs
+		prevPingMs = networkMs
+
+		// Update connection health score (2 = Green, 1 = Yellow, 0 = Red)
+		if networkFailure || queuedFrames >= 4 || packetLossPercent >= 4.0 || networkMs >= 130.0 {
+			connectionQuality = 0
+		} else if queuedFrames >= 2 || packetLossPercent >= 1.5 || jitterMs >= 25.0 || networkMs >= 75.0 {
+			connectionQuality = 1
+		} else {
+			connectionQuality = 2
+		}
+
+		// Update thread-safe Low-Latency Metal frame drain flag
+		let drain = SettingsHandler.lowLatencyFrameDrain && (queuedFrames >= 2 || (cellular && (packetLossPercent >= 1.2 || jitterMs >= 20.0)))
+		renderLock.lock()
+		_drainStaleFrames = drain
+		renderLock.unlock()
+
 		if lastKnownCellular != nil && lastKnownCellular != cellular && SettingsHandler.autoNetworkProfiles {
 			applyNetworkProfileIfNeeded(force: true)
 			return
@@ -273,18 +480,47 @@ final class ConnectionOptimizer: ObservableObject {
 
 		guard SettingsHandler.adaptiveBitrateEnabled else { return }
 		let now = CACurrentMediaTime()
-		guard now - lastAdjustTime >= 4.0 else { return }
+		guard now - lastAdjustTime >= 3.0 else { return }
 
 		let currentConfigured = adaptiveOverrideMbps ?? (baseTargetBitrate > 0 ? baseTargetBitrate : max(5, Int(round(currentBitrateMbps))))
 		let ceiling = baseTargetBitrate > 0 ? baseTargetBitrate : max(10, SettingsHandler.bitrate > 0 ? SettingsHandler.bitrate : 25)
 
-		let congested = networkFailure || queuedFrames >= 4 || networkMs >= 115.0
-		let healthy = !networkFailure && queuedFrames <= 1 && networkMs > 0 && networkMs < 65.0
+		let severe = networkFailure || queuedFrames >= 5 || dSlow >= 6 || packetLossPercent >= 5.0 || networkMs >= 155.0
+		let moderate = queuedFrames >= 3 || dSlow >= 2 || packetLossPercent >= 2.0 || jitterMs >= 32.0 || networkMs >= 105.0
+		let healthy = !networkFailure && queuedFrames <= 1 && dSlow == 0 && packetLossPercent < 0.8 && jitterMs < 18.0 && networkMs > 0 && networkMs < 65.0
 
-		if congested {
+		if severe {
+			severeTicks += 1
 			badTicks += 1
 			goodTicks = 0
-			if badTicks >= 4 { // ~2 seconds of sustained congestion
+			if severeTicks >= 2 { // ~1.0s of severe packet loss / bufferbloat -> fast step-down!
+				severeTicks = 0
+				badTicks = 0
+				var stepped = stepDownBitrate(from: currentConfigured)
+				if currentConfigured >= 20 {
+					stepped = stepDownBitrate(from: stepped) // Drop 2 steps on severe spike for instant recovery
+				}
+				if stepped < currentConfigured {
+					adaptiveOverrideMbps = stepped
+					lastAdjustTime = now
+					applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagDown")) \(stepped) Mbps")
+				} else if !emergency720pActive && DataManager.model.resolutionX > 1280 {
+					// Already at minimum bitrate and still lagging -> emergency 720p rescue
+					emergency720pActive = true
+					lastAdjustTime = now
+					DispatchQueue.main.async {
+						DataManager.model.resolutionX = 1280
+						DataManager.model.resolutionY = 720
+						CParsec.updateHostVideoConfig()
+						self.showNotice("⚡ \(L("net.antiLagRes")) 720p")
+					}
+				}
+			}
+		} else if moderate {
+			severeTicks = 0
+			badTicks += 1
+			goodTicks = 0
+			if badTicks >= 3 { // ~1.5s of moderate loss/jitter/ping
 				badTicks = 0
 				let stepped = stepDownBitrate(from: currentConfigured)
 				if stepped < currentConfigured {
@@ -293,31 +529,64 @@ final class ConnectionOptimizer: ObservableObject {
 					applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagDown")) \(stepped) Mbps")
 				}
 			}
-		} else if healthy && adaptiveOverrideMbps != nil {
-			goodTicks += 1
+		} else if healthy && (adaptiveOverrideMbps != nil || emergency720pActive) {
+			severeTicks = 0
 			badTicks = 0
-			if goodTicks >= 24 { // ~12 seconds of clean connection -> step back up smoothly
+			goodTicks += 1
+			if goodTicks >= 22 { // ~11s of clean low-loss stream -> smoothly step back up
 				goodTicks = 0
-				let stepped = min(ceiling, stepUpBitrate(from: currentConfigured))
-				if stepped >= ceiling {
-					adaptiveOverrideMbps = nil
-				} else {
-					adaptiveOverrideMbps = stepped
-				}
 				lastAdjustTime = now
-				applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagUp")) \(stepped) Mbps")
+				if emergency720pActive {
+					emergency720pActive = false
+					let targetRes = recommendedResolution()
+					DispatchQueue.main.async {
+						DataManager.model.resolutionX = targetRes.width
+						DataManager.model.resolutionY = targetRes.height
+						CParsec.updateHostVideoConfig()
+						self.showNotice("⚡ \(L("net.antiLagUp")) HD")
+					}
+				} else {
+					let stepped = min(ceiling, stepUpBitrate(from: currentConfigured))
+					if stepped >= ceiling {
+						adaptiveOverrideMbps = nil
+					} else {
+						adaptiveOverrideMbps = stepped
+					}
+					applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagUp")) \(stepped) Mbps")
+				}
 			}
 		} else {
+			severeTicks = 0
 			badTicks = max(0, badTicks - 1)
 		}
 	}
 
-	func resetSession() {
+	func resetSession(keepProtocolFallback: Bool = false) {
 		badTicks = 0
+		severeTicks = 0
 		goodTicks = 0
 		adaptiveOverrideMbps = nil
+		emergency720pActive = false
 		lastKnownCellular = nil
 		lastAdjustTime = 0
+		hasPrevMetrics = false
+		prevPacketsSent = 0
+		prevFastRTs = 0
+		prevSlowRTs = 0
+		prevPingMs = 0
+		packetLossPercent = 0
+		jitterMs = 0
+		currentPingMs = 0
+		currentQueuedFrames = 0
+		connectionQuality = 2
+		if !keepProtocolFallback {
+			fallbackToSctpActive = false
+		}
+		renderLock.lock()
+		_drainStaleFrames = false
+		_droppedCounter = 0
+		renderLock.unlock()
+		droppedStaleFrames = 0
 	}
 
 	private func stepDownBitrate(from current: Int) -> Int {

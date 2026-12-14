@@ -248,11 +248,17 @@ struct SettingsView: View {
 		VStack(spacing: 4) {
 			CatTitle(L("settings.cat.network"))
 			CatList {
+				CatItem(L("net.proto")) {
+					MultiPicker(selection: $settings.transportProtocol, options: TransportProtocolMode.allCases.map { Choice($0.displayName, $0) })
+				}
 				CatItem(L("net.autoProfiles")) {
 					Toggle("", isOn: $settings.autoNetworkProfiles)
 						.frame(width: 80)
 				}
 				if settings.autoNetworkProfiles {
+					CatItem(L("net.cellRes")) {
+						MultiPicker(selection: $settings.cellularResolution, options: CellularResolutionPreset.allCases.map { Choice($0.displayName, $0) })
+					}
 					CatItem(L("net.wifiBitrate")) {
 						MultiPicker(selection: $settings.wifiBitrateMbps, options: wifiBitrateChoices)
 					}
@@ -270,16 +276,36 @@ struct SettingsView: View {
 							.frame(width: 80)
 					}
 				}
+			}
+			CatList {
 				CatItem(L("net.antiLag")) {
 					Toggle("", isOn: $settings.adaptiveBitrateEnabled)
 						.frame(width: 80)
 				}
+				CatItem(L("net.frameDrain")) {
+					Toggle("", isOn: $settings.lowLatencyFrameDrain)
+						.frame(width: 80)
+				}
+				CatSlider(L("net.failSec"), value: $settings.networkFailReconnectSec, in: 1.0...4.0, step: 0.5, suffix: "s")
 				CatItem(L("net.fastTimeout")) {
 					MultiPicker(selection: $settings.fastConnectTimeoutSec, options: [
 						Choice("8s", 8),
 						Choice("12s", 12),
 						Choice("18s", 18),
 						Choice("25s", 25)
+					])
+				}
+				CatItem(L("net.smartUpnp")) {
+					Toggle("", isOn: $settings.smartUpnp)
+						.frame(width: 80)
+				}
+				CatItem(L("net.clientPort")) {
+					MultiPicker(selection: $settings.customClientPort, options: [
+						Choice(L("settings.auto"), 0),
+						Choice("8000", 8000),
+						Choice("8001", 8001),
+						Choice("9000", 9000),
+						Choice("12000", 12000)
 					])
 				}
 			}
@@ -464,7 +490,7 @@ struct SettingsView: View {
 		let info = Bundle.main.infoDictionary
 		let version = info?["CFBundleShortVersionString"] as? String ?? "Unknown version"
 		let commit = info?["GitCommitInfo"] as? String ?? "Unknown commit"
-		return "OpenParsec Ultimate v7 (\(version)-\(commit))"
+		return "OpenParsec Ultimate v7.5 Network Pro (\(version)-\(commit))"
 	}
 }
 

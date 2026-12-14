@@ -45,6 +45,7 @@ struct MiniGamingStatsBadge: View {
 	@ObservedObject var telemetry = StreamTelemetry.shared
 	@ObservedObject var store = VirtualGamepadStore.shared
 	@ObservedObject var settings = SettingsStore.shared
+	@ObservedObject var optimizer = ConnectionOptimizer.shared
 	@State private var dragOffset: CGSize = .zero
 	@State private var batteryPct: Int = 100
 
@@ -74,6 +75,11 @@ struct MiniGamingStatsBadge: View {
 					Text("•").foregroundColor(.white.opacity(0.35))
 					Text("\(telemetry.drawFps)fps")
 						.foregroundColor(.white.opacity(0.92))
+					if optimizer.packetLossPercent >= 1.0 {
+						Text("•").foregroundColor(.white.opacity(0.35))
+						Text(String(format: "%.0f%%", optimizer.packetLossPercent))
+							.foregroundColor(optimizer.packetLossPercent >= 3.0 ? .red : .yellow)
+					}
 					Text("•").foregroundColor(.white.opacity(0.35))
 					HStack(spacing: 2) {
 						Image(systemName: batteryPct <= 20 ? "battery.25" : "battery.100")

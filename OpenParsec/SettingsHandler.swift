@@ -63,7 +63,14 @@ final class SettingsStore: ObservableObject {
 			"cellularForceH265": true,
 			"adaptiveBitrateEnabled": true,
 			"maxAutoReconnectAttempts": 8,
-			"fastConnectTimeoutSec": 12
+			"fastConnectTimeoutSec": 12,
+			// v7.5 Network Pro
+			"transportProtocol": TransportProtocolMode.autoBudToSctp.rawValue,
+			"cellularResolution": CellularResolutionPreset.p720.rawValue,
+			"lowLatencyFrameDrain": true,
+			"smartUpnp": true,
+			"customClientPort": 0,
+			"networkFailReconnectSec": 1.5
 		])
 		// values saved back when saving was off would now always apply
 		if defaults.object(forKey: "saveSessionSettings") as? Bool == false {
@@ -359,6 +366,38 @@ final class SettingsStore: ObservableObject {
 		get { let v = defaults.integer(forKey: "fastConnectTimeoutSec"); return v >= 6 ? v : 12 }
 		set { store(newValue, "fastConnectTimeoutSec") }
 	}
+
+	// MARK: - v7.5 Network Pro
+
+	var transportProtocol: TransportProtocolMode {
+		get { TransportProtocolMode(rawValue: defaults.string(forKey: "transportProtocol") ?? "") ?? .autoBudToSctp }
+		set { store(newValue.rawValue, "transportProtocol") }
+	}
+
+	var cellularResolution: CellularResolutionPreset {
+		get { CellularResolutionPreset(rawValue: defaults.string(forKey: "cellularResolution") ?? "") ?? .p720 }
+		set { store(newValue.rawValue, "cellularResolution") }
+	}
+
+	var lowLatencyFrameDrain: Bool {
+		get { defaults.bool(forKey: "lowLatencyFrameDrain") }
+		set { store(newValue, "lowLatencyFrameDrain") }
+	}
+
+	var smartUpnp: Bool {
+		get { defaults.bool(forKey: "smartUpnp") }
+		set { store(newValue, "smartUpnp") }
+	}
+
+	var customClientPort: Int {
+		get { defaults.integer(forKey: "customClientPort") }
+		set { store(newValue, "customClientPort") }
+	}
+
+	var networkFailReconnectSec: Double {
+		get { let v = defaults.double(forKey: "networkFailReconnectSec"); return v >= 0.8 ? v : 1.5 }
+		set { store(newValue, "networkFailReconnectSec") }
+	}
 }
 
 struct SettingsHandler {
@@ -419,4 +458,10 @@ struct SettingsHandler {
 	static var adaptiveBitrateEnabled: Bool { get { SettingsStore.shared.adaptiveBitrateEnabled } set { SettingsStore.shared.adaptiveBitrateEnabled = newValue } }
 	static var maxAutoReconnectAttempts: Int { get { SettingsStore.shared.maxAutoReconnectAttempts } set { SettingsStore.shared.maxAutoReconnectAttempts = newValue } }
 	static var fastConnectTimeoutSec: Int { get { SettingsStore.shared.fastConnectTimeoutSec } set { SettingsStore.shared.fastConnectTimeoutSec = newValue } }
+	static var transportProtocol: TransportProtocolMode { get { SettingsStore.shared.transportProtocol } set { SettingsStore.shared.transportProtocol = newValue } }
+	static var cellularResolution: CellularResolutionPreset { get { SettingsStore.shared.cellularResolution } set { SettingsStore.shared.cellularResolution = newValue } }
+	static var lowLatencyFrameDrain: Bool { get { SettingsStore.shared.lowLatencyFrameDrain } set { SettingsStore.shared.lowLatencyFrameDrain = newValue } }
+	static var smartUpnp: Bool { get { SettingsStore.shared.smartUpnp } set { SettingsStore.shared.smartUpnp = newValue } }
+	static var customClientPort: Int { get { SettingsStore.shared.customClientPort } set { SettingsStore.shared.customClientPort = newValue } }
+	static var networkFailReconnectSec: Double { get { SettingsStore.shared.networkFailReconnectSec } set { SettingsStore.shared.networkFailReconnectSec = newValue } }
 }

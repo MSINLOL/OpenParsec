@@ -39,8 +39,9 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	private let queue: MTLCommandQueue
 	private let pipeline: MTLRenderPipelineState
 	private let sampler: MTLSamplerState
-	private let inFlight = DispatchSemaphore(value: 3)
-	private var planes: [(y: MTLTexture, c: MTLTexture)?] = [nil, nil, nil]
+	// Double-buffered GPU submission (inFlight=2) + 4 ring slots = lower display latency & race-free stale frame drain
+	private let inFlight = DispatchSemaphore(value: 2)
+	private var planes: [(y: MTLTexture, c: MTLTexture)?] = [nil, nil, nil, nil]
 	private var current = -1
 	private var newFrame = false
 	private var frameSize = CGSize.zero
@@ -105,7 +106,7 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	}
 
 	func reset() {
-		planes = [nil, nil, nil]
+		planes = [nil, nil, nil, nil]
 		current = -1
 		lastArrival = 0
 		lastShownArrival = 0
@@ -176,6 +177,21 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 			let pollStart = CACurrentMediaTime()
 			let uploadedBefore = uploading
 			let status = CParsec.pollFrame(timeout: timeout, callback: frameCallback, opaque: Unmanaged.passUnretained(self).toOpaque())
+			// Low-Latency Frame Drain: on 4G/5G bursts when frames queue up, immediately skip stale queued frames
+			// so the screen renders the freshest frame with minimal input lag (safe: inFlight=2 & 4 plane slots).
+			if status == PARSEC_OK && newFrame && ConnectionOptimizer.shared.shouldDrainStaleFrames {
+				var drained = 0
+				while drained < 2 {
+					let beforeArrivals = arrivals
+					let drainStatus = CParsec.pollFrame(timeout: 0, callback: frameCallback, opaque: Unmanaged.passUnretained(self).toOpaque())
+					if drainStatus == PARSEC_OK && arrivals > beforeArrivals {
+						drained += 1
+						ConnectionOptimizer.shared.recordDroppedStaleFrame()
+					} else {
+						break
+					}
+				}
+			}
 			waited += CACurrentMediaTime() - pollStart - (uploading - uploadedBefore)
 			polls += 1
 			lock.lock()
