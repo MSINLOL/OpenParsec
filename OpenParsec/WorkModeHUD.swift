@@ -31,7 +31,7 @@ struct WorkModeHUD: View {
 	@State private var newSnippetEnter: Bool = false
 	@State private var clipPasteFeedback: String? = nil
 
-	private var accentCyan: Color { Color(red: 0.20, green: 0.78, blue: 1.0) }
+	private var accentCyan: Color { settingsStore.appAccent.color }
 	private var accentAmber: Color { Color(red: 1.0, green: 0.62, blue: 0.04) }
 	private var accentIndigo: Color { Color(red: 0.49, green: 0.48, blue: 1.0) }
 

@@ -209,41 +209,8 @@ enum TransportProtocolMode: String, CaseIterable, Hashable {
 	}
 }
 
-enum CellularResolutionPreset: String, CaseIterable, Hashable {
-	case sameAsWifi
-	case p720
-	case p900
-	case p1080
-
-	var displayName: String {
-		switch self {
-		case .sameAsWifi: return L("net.cellRes.same")
-		case .p720: return "720p (1280×720 • 4G Eco)"
-		case .p900: return "900p (1600×900)"
-		case .p1080: return "1080p (1920×1080)"
-		}
-	}
-
-	var shortBadge: String? {
-		switch self {
-		case .sameAsWifi: return nil
-		case .p720: return "720p"
-		case .p900: return "900p"
-		case .p1080: return "1080p"
-		}
-	}
-
-	var dimensions: (width: Int, height: Int)? {
-		switch self {
-		case .sameAsWifi: return nil
-		case .p720: return (1280, 720)
-		case .p900: return (1600, 900)
-		case .p1080: return (1920, 1080)
-		}
-	}
-}
-
-// MARK: - Smart Connection Optimizer v2 (Network Pro: Packet Loss Anti-Lag, BUD/SCTP, 4G 720p, Frame Drain)
+// MARK: - Smart Connection Optimizer v2 (Network Pro: Packet Loss Anti-Lag, BUD/SCTP, Frame Drain)
+// Note: NEVER auto-changes PC screen resolution; only tunes bitrate, FPS, codec & transport.
 
 final class ConnectionOptimizer: ObservableObject {
 	static let shared = ConnectionOptimizer()
@@ -263,6 +230,8 @@ final class ConnectionOptimizer: ObservableObject {
 	@Published var connectionQuality: Int = 2 // 2 = Good (Green), 1 = Fair (Yellow), 0 = Lagging (Red)
 	@Published var droppedStaleFrames: Int = 0
 
+	var onRecommendedFPSChanged: (() -> Void)?
+
 	private let renderLock = NSLock()
 	private var _drainStaleFrames: Bool = false
 	private var _droppedCounter: Int = 0
@@ -273,7 +242,7 @@ final class ConnectionOptimizer: ObservableObject {
 	private var lastAdjustTime: CFTimeInterval = 0
 	private var lastKnownCellular: Bool? = nil
 	private var baseTargetBitrate: Int = 0
-	private var emergency720pActive: Bool = false
+	private var manualBitratePinned: Bool = false
 	private var noticeWorkItem: DispatchWorkItem?
 
 	// Packet loss & jitter delta state
@@ -340,20 +309,11 @@ final class ConnectionOptimizer: ObservableObject {
 		return SettingsHandler.decoder == .h265
 	}
 
-	/// Recommended stream resolution (auto 720p/900p on 4G/5G when enabled to slash jitter & traffic).
-	func recommendedResolution() -> (width: Int, height: Int) {
-		if emergency720pActive {
-			return (1280, 720)
-		}
-		if SettingsHandler.autoNetworkProfiles && isOnCellular,
-		   let dims = SettingsHandler.cellularResolution.dimensions {
-			return dims
-		}
-		return (SettingsHandler.resolution.width, SettingsHandler.resolution.height)
-	}
-
 	/// Recommended target bitrate based on current network interface (Wi-Fi vs Cellular).
 	func recommendedBitrateMbps() -> Int {
+		if manualBitratePinned && baseTargetBitrate > 0 {
+			return baseTargetBitrate
+		}
 		if SettingsHandler.autoNetworkProfiles {
 			return isOnCellular ? SettingsHandler.cellularBitrateMbps : SettingsHandler.wifiBitrateMbps
 		}
@@ -377,25 +337,51 @@ final class ConnectionOptimizer: ObservableObject {
 		return 1
 	}
 
-	/// Called when a stream connects or changes network interface to apply Wi-Fi / 4G-5G preset cleanly.
+	/// Called when the user explicitly selects a bitrate in Stream Menu or Work Dock so auto-profiles respect it.
+	func setManualSessionBitrate(_ mbps: Int) {
+		manualBitratePinned = mbps > 0
+		baseTargetBitrate = mbps
+		adaptiveOverrideMbps = nil
+		badTicks = 0
+		severeTicks = 0
+		goodTicks = 0
+	}
+
+	/// Records initial interface state and displays a clean profile toast without sending a redundant config push.
+	func syncInitialNetworkState() {
+		let cellular = isOnCellular
+		activeProfileTag = cellular ? "4G/5G" : "Wi-Fi"
+		lastKnownCellular = cellular
+		if !manualBitratePinned {
+			baseTargetBitrate = recommendedBitrateMbps()
+		}
+		let mbps = baseTargetBitrate
+		let mbpsText = mbps > 0 ? "\(mbps) Mbps" : "Auto"
+		DispatchQueue.main.async {
+			self.onRecommendedFPSChanged?()
+			self.showNotice("📶 \(self.activeProfileTag): \(mbpsText) • \(self.activeProtocolName)")
+		}
+	}
+
+	/// Called on interface change or when user edits network profiles in Settings (NEVER touches screen resolution).
 	func applyNetworkProfileIfNeeded(force: Bool = false) {
 		let cellular = isOnCellular
 		activeProfileTag = cellular ? "4G/5G" : "Wi-Fi"
 
 		guard SettingsHandler.autoNetworkProfiles else {
 			baseTargetBitrate = SettingsHandler.bitrate
+			DispatchQueue.main.async { self.onRecommendedFPSChanged?() }
 			return
 		}
 		if !force && lastKnownCellular == cellular { return }
 		lastKnownCellular = cellular
+		manualBitratePinned = false
 		adaptiveOverrideMbps = nil
-		emergency720pActive = false
 		badTicks = 0
 		severeTicks = 0
 		goodTicks = 0
 
 		let targetMbps = recommendedBitrateMbps()
-		let targetRes = recommendedResolution()
 		baseTargetBitrate = targetMbps
 
 		DispatchQueue.main.async {
@@ -404,13 +390,11 @@ final class ConnectionOptimizer: ObservableObject {
 				DataManager.model.bitrate = effectiveBitrate
 				WorkModeStore.shared.currentBitrateMbps = targetMbps
 			}
-			DataManager.model.resolutionX = targetRes.width
-			DataManager.model.resolutionY = targetRes.height
+			self.onRecommendedFPSChanged?()
 			CParsec.updateHostVideoConfig()
 			let label = cellular ? "4G/5G" : "Wi-Fi"
 			let mbpsText = targetMbps > 0 ? "\(targetMbps) Mbps" : "Auto"
-			let resSuffix = (cellular ? SettingsHandler.cellularResolution.shortBadge.map { " • \($0)" } : nil) ?? ""
-			self.showNotice("📶 \(label)\(resSuffix): \(mbpsText) • \(self.activeProtocolName)")
+			self.showNotice("📶 \(label): \(mbpsText) • \(self.activeProtocolName)")
 		}
 	}
 
@@ -504,16 +488,6 @@ final class ConnectionOptimizer: ObservableObject {
 					adaptiveOverrideMbps = stepped
 					lastAdjustTime = now
 					applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagDown")) \(stepped) Mbps")
-				} else if !emergency720pActive && DataManager.model.resolutionX > 1280 {
-					// Already at minimum bitrate and still lagging -> emergency 720p rescue
-					emergency720pActive = true
-					lastAdjustTime = now
-					DispatchQueue.main.async {
-						DataManager.model.resolutionX = 1280
-						DataManager.model.resolutionY = 720
-						CParsec.updateHostVideoConfig()
-						self.showNotice("⚡ \(L("net.antiLagRes")) 720p")
-					}
 				}
 			}
 		} else if moderate {
@@ -529,31 +503,20 @@ final class ConnectionOptimizer: ObservableObject {
 					applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagDown")) \(stepped) Mbps")
 				}
 			}
-		} else if healthy && (adaptiveOverrideMbps != nil || emergency720pActive) {
+		} else if healthy && adaptiveOverrideMbps != nil {
 			severeTicks = 0
 			badTicks = 0
 			goodTicks += 1
 			if goodTicks >= 22 { // ~11s of clean low-loss stream -> smoothly step back up
 				goodTicks = 0
 				lastAdjustTime = now
-				if emergency720pActive {
-					emergency720pActive = false
-					let targetRes = recommendedResolution()
-					DispatchQueue.main.async {
-						DataManager.model.resolutionX = targetRes.width
-						DataManager.model.resolutionY = targetRes.height
-						CParsec.updateHostVideoConfig()
-						self.showNotice("⚡ \(L("net.antiLagUp")) HD")
-					}
+				let stepped = min(ceiling, stepUpBitrate(from: currentConfigured))
+				if stepped >= ceiling {
+					adaptiveOverrideMbps = nil
 				} else {
-					let stepped = min(ceiling, stepUpBitrate(from: currentConfigured))
-					if stepped >= ceiling {
-						adaptiveOverrideMbps = nil
-					} else {
-						adaptiveOverrideMbps = stepped
-					}
-					applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagUp")) \(stepped) Mbps")
+					adaptiveOverrideMbps = stepped
 				}
+				applyHostBitrate(stepped, notice: "⚡ \(L("net.antiLagUp")) \(stepped) Mbps")
 			}
 		} else {
 			severeTicks = 0
@@ -566,7 +529,7 @@ final class ConnectionOptimizer: ObservableObject {
 		severeTicks = 0
 		goodTicks = 0
 		adaptiveOverrideMbps = nil
-		emergency720pActive = false
+		manualBitratePinned = false
 		lastKnownCellular = nil
 		lastAdjustTime = 0
 		hasPrevMetrics = false

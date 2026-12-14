@@ -34,8 +34,8 @@ class ParsecMetalViewController: ParsecPlayground {
 		metalView.colorPixelFormat = .bgra8Unorm
 		metalView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 		metalView.autoResizeDrawable = false
-		let fps = SettingsHandler.preferredFramesPerSecond
-		metalView.preferredFramesPerSecond = fps == 0 ? UIScreen.main.maximumFramesPerSecond : fps
+		let fps = ConnectionOptimizer.shared.recommendedFPS()
+		metalView.preferredFramesPerSecond = fps > 0 ? fps : UIScreen.main.maximumFramesPerSecond
 		metalView.delegate = metalRenderer
 		let renderer = metalRenderer
 		metalView.onRunChange = { [weak metalView] run in

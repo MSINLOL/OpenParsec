@@ -361,9 +361,14 @@ struct ParsecView: View {
 	@State var decoderAtOpen: DecoderPref = .h264
 	@State var fpsAtOpen: Int = 0
 	@State var pipAtOpen: Bool = false
-	@State var resolutionAtOpen: ParsecResolution = .client
+	@State var resolutionAtOpen: ParsecResolution = .host
 	@State var bitrateAtOpen: Int = 0
 	@State var protocolAtOpen: TransportProtocolMode = .autoBudToSctp
+	@State var autoProfilesAtOpen: Bool = true
+	@State var wifiMbpsAtOpen: Int = 30
+	@State var cellMbpsAtOpen: Int = 10
+	@State var wifiFpsAtOpen: Int = 60
+	@State var cellFpsAtOpen: Int = 60
 	@State var waitingForNetwork: Bool = false
 	@State var waitingForStream: Bool = false
 
@@ -556,22 +561,22 @@ struct ParsecView: View {
 			if gamepadStore.activeScopeReticle && gamepadStore.activeScopeZoom > 1.05 && !gamepadStore.isEditing {
 				ZStack {
 					Circle()
-						.stroke(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.45), lineWidth: 1.2)
+						.stroke(accent.opacity(0.45), lineWidth: 1.2)
 						.frame(width: 156, height: 156)
 					Rectangle()
-						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.fill(accent.opacity(0.35))
 						.frame(width: 34, height: 1)
 						.offset(x: -36)
 					Rectangle()
-						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.fill(accent.opacity(0.35))
 						.frame(width: 34, height: 1)
 						.offset(x: 36)
 					Rectangle()
-						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.fill(accent.opacity(0.35))
 						.frame(width: 1, height: 34)
 						.offset(y: -36)
 					Rectangle()
-						.fill(Color(red: 0.20, green: 0.78, blue: 1.0).opacity(0.35))
+						.fill(accent.opacity(0.35))
 						.frame(width: 1, height: 34)
 						.offset(y: 36)
 					Circle()
@@ -579,7 +584,7 @@ struct ParsecView: View {
 						.frame(width: 4, height: 4)
 					Text(String(format: "%.1fx", gamepadStore.activeScopeZoom))
 						.font(.system(size: 10, weight: .bold, design: .monospaced))
-						.foregroundColor(Color(red: 0.20, green: 0.78, blue: 1.0))
+						.foregroundColor(accent)
 						.padding(.horizontal, 6)
 						.padding(.vertical, 2)
 						.background(Color.black.opacity(0.55))
@@ -662,6 +667,12 @@ struct ParsecView: View {
 		}
 		.onChange(of: gamepadStore.globalSettings) { _ in
 			parsecViewController.updateMenuEdgeSwipe(menuHidden: hideOverlay)
+		}
+		.onChange(of: gamepadStore.isEditing) { editing in
+			if editing && showMagnifier {
+				showMagnifier = false
+				parsecViewController.metalRenderer?.setMagnifier(layer: nil, uvRect: nil)
+			}
 		}
 		.onAppear(perform: post)
 		.onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ParsecBackgroundDisconnect"))) { _ in
@@ -1177,8 +1188,11 @@ struct ParsecView: View {
 			}
 		}
 
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-			ConnectionOptimizer.shared.applyNetworkProfileIfNeeded(force: true)
+		ConnectionOptimizer.shared.onRecommendedFPSChanged = {
+			vc.applyFrameRate()
+		}
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+			ConnectionOptimizer.shared.syncInitialNetworkState()
 		}
 
 		let mutedBinding = $muted
@@ -1228,6 +1242,7 @@ struct ParsecView: View {
 		WorkModeStore.shared.onRequestChangeBitrate = { mbps in
 			SettingsHandler.bitrate = mbps
 			WorkModeStore.shared.currentBitrateMbps = mbps
+			ConnectionOptimizer.shared.setManualSessionBitrate(mbps)
 			let target = mbps > 0 ? mbps : DataManager.model.hostDefaultBitrate
 			if target > 0 {
 				DataManager.model.bitrate = target
@@ -1323,6 +1338,11 @@ struct ParsecView: View {
 		resolutionAtOpen = SettingsHandler.resolution
 		bitrateAtOpen = SettingsHandler.bitrate
 		protocolAtOpen = SettingsHandler.transportProtocol
+		autoProfilesAtOpen = SettingsHandler.autoNetworkProfiles
+		wifiMbpsAtOpen = SettingsHandler.wifiBitrateMbps
+		cellMbpsAtOpen = SettingsHandler.cellularBitrateMbps
+		wifiFpsAtOpen = SettingsHandler.wifiFps
+		cellFpsAtOpen = SettingsHandler.cellularFps
 		showMenu = false
 		if showKeyboard { toggleKeyboard() }
 		withAnimation(.easeInOut(duration: 0.24)) { showSettings = true }
@@ -1333,8 +1353,9 @@ struct ParsecView: View {
 		parsecViewController.setZoomEnabled(zoomEnabled)
 		parsecViewController.updatePanHandle()
 		parsecViewController.positionCursorOverlay()
-		hideOverlay = SettingsHandler.noOverlay
-		hideKeyboardButton = !SettingsHandler.showKeyboardButton
+		let gamepadHidesHud = gamepadStore.isVisible && gamepadStore.globalSettings.autoHideHUDWhenGamepadOn
+		hideOverlay = SettingsHandler.noOverlay || gamepadHidesHud
+		hideKeyboardButton = !SettingsHandler.showKeyboardButton || gamepadHidesHud
 		parsecViewController.updateMenuEdgeSwipe(menuHidden: hideOverlay)
 		offerHint()
 		if SettingsHandler.clipboardSync { ClipboardSync.shared.start() } else { ClipboardSync.shared.stop() }
@@ -1352,13 +1373,21 @@ struct ParsecView: View {
 		if SettingsHandler.preferredFramesPerSecond != fpsAtOpen {
 			hostConfigChanged = true
 		}
+		let netProfileChanged = (SettingsHandler.autoNetworkProfiles != autoProfilesAtOpen) ||
+			(SettingsHandler.wifiBitrateMbps != wifiMbpsAtOpen) ||
+			(SettingsHandler.cellularBitrateMbps != cellMbpsAtOpen) ||
+			(SettingsHandler.wifiFps != wifiFpsAtOpen) ||
+			(SettingsHandler.cellularFps != cellFpsAtOpen)
 		if hostConfigChanged { CParsec.updateHostVideoConfig() }
 		if SettingsHandler.bitrate != bitrateAtOpen {
+			ConnectionOptimizer.shared.setManualSessionBitrate(SettingsHandler.bitrate)
 			applyBitrate()
-		} else if SettingsHandler.autoNetworkProfiles {
+		} else if netProfileChanged {
 			ConnectionOptimizer.shared.applyNetworkProfileIfNeeded(force: true)
 		}
-		if SettingsHandler.preferredFramesPerSecond != fpsAtOpen { parsecViewController.applyFrameRate() }
+		if SettingsHandler.preferredFramesPerSecond != fpsAtOpen || netProfileChanged {
+			parsecViewController.applyFrameRate()
+		}
 		if SettingsHandler.enablePiP != pipAtOpen {
 			ParsecBackgroundManager.shared.reconnectPending = true
 			disconnect()
@@ -1467,6 +1496,7 @@ struct ParsecView: View {
 		showMagnifier = false
 		parsecViewController.metalRenderer?.setMagnifier(layer: nil, uvRect: nil)
 		SmartTextDispatcher.reset()
+		ConnectionOptimizer.shared.onRecommendedFPSChanged = nil
 		ConnectionOptimizer.shared.resetSession()
 		DirectConnectManager.shared.resetSession()
 		CParsec.sendReleaseMessage()
@@ -1512,6 +1542,7 @@ struct ParsecView: View {
 	func changeBitRate(bitrate: Int) {
 		SettingsHandler.bitrate = bitrate
 		WorkModeStore.shared.currentBitrateMbps = bitrate
+		ConnectionOptimizer.shared.setManualSessionBitrate(bitrate)
 		applyBitrate()
 	}
 

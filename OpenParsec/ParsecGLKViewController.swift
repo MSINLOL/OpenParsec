@@ -53,14 +53,9 @@ class ParsecGLKViewController: ParsecPlayground {
 		glkView.context = EAGLContext(api: .openGLES3)!
 		glkViewController.view = glkView
 
-		// Use configured FPS or device max (for ProMotion displays)
-		let fps = SettingsHandler.preferredFramesPerSecond
-		if fps == 0 {
-			// Use device's maximum refresh rate (120Hz on ProMotion iPads)
-			glkViewController.preferredFramesPerSecond = Int(UIScreen.main.maximumFramesPerSecond)
-		} else {
-			glkViewController.preferredFramesPerSecond = fps
-		}
+		// Use active network profile FPS (or configured FPS / ProMotion max)
+		let fps = ConnectionOptimizer.shared.recommendedFPS()
+		glkViewController.preferredFramesPerSecond = fps > 0 ? fps : Int(UIScreen.main.maximumFramesPerSecond)
 
 		if let parent = viewController {
 			parent.addChild(glkViewController)

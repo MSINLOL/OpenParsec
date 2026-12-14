@@ -222,9 +222,10 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 	}
 
 	func applyFrameRate() {
-		let fps = SettingsHandler.preferredFramesPerSecond == 0 ? UIScreen.main.maximumFramesPerSecond : SettingsHandler.preferredFramesPerSecond
-		(glkView as? ParsecMetalViewController)?.metalView.preferredFramesPerSecond = fps
-		(glkView as? ParsecGLKViewController)?.glkViewController.preferredFramesPerSecond = fps
+		let fps = ConnectionOptimizer.shared.recommendedFPS()
+		let effectiveFps = fps > 0 ? fps : UIScreen.main.maximumFramesPerSecond
+		(glkView as? ParsecMetalViewController)?.metalView.preferredFramesPerSecond = effectiveFps
+		(glkView as? ParsecGLKViewController)?.glkViewController.preferredFramesPerSecond = effectiveFps
 	}
 
 	override func viewDidLoad() {
@@ -737,8 +738,11 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	}
 
 	func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-		if gestureRecognizer === twoFingerDoubleTapRecognizer && !SettingsHandler.doubleTwoFingerTapZoom {
-			return false
+		if gestureRecognizer === twoFingerDoubleTapRecognizer {
+			if !SettingsHandler.doubleTwoFingerTapZoom { return false }
+			if VirtualGamepadStore.shared.isVisible && VirtualGamepadStore.shared.activeProfile.emptyTouchMode != .passThroughMouse {
+				return false
+			}
 		}
 		if gestureRecognizer !== menuEdgeSwipe && gestureRecognizer !== menuEdgeSwipeRight && gestureRecognizer !== topEdgeSwipe,
 		   let gp = virtualGamepadOverlay, gp.shouldCaptureTouch(touch) {

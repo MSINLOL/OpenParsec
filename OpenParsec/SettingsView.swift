@@ -260,9 +260,6 @@ struct SettingsView: View {
 						.frame(width: 80)
 				}
 				if settings.autoNetworkProfiles {
-					CatItem(L("net.cellRes")) {
-						MultiPicker(selection: $settings.cellularResolution, options: CellularResolutionPreset.allCases.map { Choice($0.displayName, $0) })
-					}
 					CatItem(L("net.wifiBitrate")) {
 						MultiPicker(selection: $settings.wifiBitrateMbps, options: wifiBitrateChoices)
 					}
@@ -501,7 +498,7 @@ struct SettingsView: View {
 		let info = Bundle.main.infoDictionary
 		let version = info?["CFBundleShortVersionString"] as? String ?? "Unknown version"
 		let commit = info?["GitCommitInfo"] as? String ?? "Unknown commit"
-		return "OpenParsec Ultimate v8 Direct Connect Pro (\(version)-\(commit))"
+		return "OpenParsec Ultimate v8.1 Clean Sync (\(version)-\(commit))"
 	}
 }
 

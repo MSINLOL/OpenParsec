@@ -127,10 +127,6 @@ struct MainView: View {
 									.foregroundColor(accent)
 								Text(direct.isVpnActive ? "\(optimizer.isOnCellular ? "4G/5G" : "Wi-Fi") + VPN" : (optimizer.isOnCellular ? "4G/5G" : "Wi-Fi"))
 									.font(.system(size: 11, weight: .bold))
-								if optimizer.isOnCellular, let badge = settingsStore.cellularResolution.shortBadge, settingsStore.autoNetworkProfiles {
-									Text("• \(badge)")
-										.font(.system(size: 11, weight: .semibold))
-								}
 								Text("•")
 									.opacity(0.45)
 								Text(optimizer.recommendedBitrateMbps() > 0 ? "\(optimizer.recommendedBitrateMbps()) Mbps" : L("settings.hostDefault"))

@@ -8,7 +8,7 @@ final class SettingsStore: ObservableObject {
 	private init() {
 		defaults.register(defaults: [
 			"rendererChoice": RendererType.metal.rawValue,
-			"resolution": ParsecResolution.client.rawValue,
+			"resolution": ParsecResolution.host.rawValue,
 			"bitrate": 0,
 			"decoder": DecoderPref.h265.rawValue,
 			"cursorMode": CursorMode.touchpad.rawValue,
@@ -66,7 +66,6 @@ final class SettingsStore: ObservableObject {
 			"fastConnectTimeoutSec": 12,
 			// v7.5 Network Pro
 			"transportProtocol": TransportProtocolMode.autoBudToSctp.rawValue,
-			"cellularResolution": CellularResolutionPreset.p720.rawValue,
 			"lowLatencyFrameDrain": true,
 			"smartUpnp": true,
 			"customClientPort": 0,
@@ -85,6 +84,13 @@ final class SettingsStore: ObservableObject {
 			defaults.set(false, forKey: "savedConstantFps")
 		}
 		defaults.removeObject(forKey: "saveSessionSettings")
+		// One-time v8.1 migration: stop auto-changing PC monitor to iPhone aspect ratio unless manually chosen later
+		if !defaults.bool(forKey: "migratedHostResDefaultV81") {
+			defaults.set(true, forKey: "migratedHostResDefaultV81")
+			if defaults.string(forKey: "resolution") == ParsecResolution.client.rawValue {
+				defaults.set(ParsecResolution.host.rawValue, forKey: "resolution")
+			}
+		}
 	}
 
 	private func store(_ value: Any, _ key: String) {
@@ -98,7 +104,7 @@ final class SettingsStore: ObservableObject {
 	}
 
 	var resolution: ParsecResolution {
-		get { ParsecResolution(rawValue: defaults.string(forKey: "resolution") ?? "") ?? .client }
+		get { ParsecResolution(rawValue: defaults.string(forKey: "resolution") ?? "") ?? .host }
 		set { store(newValue.rawValue, "resolution") }
 	}
 
@@ -381,11 +387,6 @@ final class SettingsStore: ObservableObject {
 		set { store(newValue.rawValue, "transportProtocol") }
 	}
 
-	var cellularResolution: CellularResolutionPreset {
-		get { CellularResolutionPreset(rawValue: defaults.string(forKey: "cellularResolution") ?? "") ?? .p720 }
-		set { store(newValue.rawValue, "cellularResolution") }
-	}
-
 	var lowLatencyFrameDrain: Bool {
 		get { defaults.bool(forKey: "lowLatencyFrameDrain") }
 		set { store(newValue, "lowLatencyFrameDrain") }
@@ -498,7 +499,6 @@ struct SettingsHandler {
 	static var maxAutoReconnectAttempts: Int { get { SettingsStore.shared.maxAutoReconnectAttempts } set { SettingsStore.shared.maxAutoReconnectAttempts = newValue } }
 	static var fastConnectTimeoutSec: Int { get { SettingsStore.shared.fastConnectTimeoutSec } set { SettingsStore.shared.fastConnectTimeoutSec = newValue } }
 	static var transportProtocol: TransportProtocolMode { get { SettingsStore.shared.transportProtocol } set { SettingsStore.shared.transportProtocol = newValue } }
-	static var cellularResolution: CellularResolutionPreset { get { SettingsStore.shared.cellularResolution } set { SettingsStore.shared.cellularResolution = newValue } }
 	static var lowLatencyFrameDrain: Bool { get { SettingsStore.shared.lowLatencyFrameDrain } set { SettingsStore.shared.lowLatencyFrameDrain = newValue } }
 	static var smartUpnp: Bool { get { SettingsStore.shared.smartUpnp } set { SettingsStore.shared.smartUpnp = newValue } }
 	static var customClientPort: Int { get { SettingsStore.shared.customClientPort } set { SettingsStore.shared.customClientPort = newValue } }

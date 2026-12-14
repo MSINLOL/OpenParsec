@@ -1,15 +1,28 @@
 import SwiftUI
 import UIKit
 
+private enum GamepadEditorSheet: Identifiable {
+	case add
+	case options
+	case tune(UUID)
+
+	var id: String {
+		switch self {
+		case .add: return "add"
+		case .options: return "options"
+		case .tune(let uuid): return "tune_\(uuid.uuidString)"
+		}
+	}
+}
+
 struct VirtualGamepadEditorHUD: View {
 	@ObservedObject var store = VirtualGamepadStore.shared
+	@ObservedObject var settings = SettingsStore.shared
 
-	@State private var showAddSheet = false
-	@State private var showOptionsSheet = false
-	@State private var showTuneSheet = false
+	@State private var activeSheet: GamepadEditorSheet? = nil
 
 	private var accentCyan: Color {
-		Color(red: 0.20, green: 0.78, blue: 1.0)
+		settings.appAccent.color
 	}
 
 	private var accentAmber: Color {
@@ -49,15 +62,14 @@ struct VirtualGamepadEditorHUD: View {
 				}
 			}
 		}
-		.sheet(isPresented: $showAddSheet) {
-			AddVirtualControlSheet(isPresented: $showAddSheet)
-		}
-		.sheet(isPresented: $showOptionsSheet) {
-			GamepadProfileOptionsSheet(isPresented: $showOptionsSheet)
-		}
-		.sheet(isPresented: $showTuneSheet) {
-			if let selectedId = store.selectedControlId {
-				ControlPrecisionInspectorSheet(controlId: selectedId, isPresented: $showTuneSheet)
+		.sheet(item: $activeSheet) { sheet in
+			switch sheet {
+			case .add:
+				AddVirtualControlSheet(isPresented: Binding(get: { activeSheet != nil }, set: { if !$0 { activeSheet = nil } }))
+			case .options:
+				GamepadProfileOptionsSheet(isPresented: Binding(get: { activeSheet != nil }, set: { if !$0 { activeSheet = nil } }))
+			case .tune(let selectedId):
+				ControlPrecisionInspectorSheet(controlId: selectedId, isPresented: Binding(get: { activeSheet != nil }, set: { if !$0 { activeSheet = nil } }))
 			}
 		}
 	}
@@ -75,7 +87,7 @@ struct VirtualGamepadEditorHUD: View {
 					}
 				}
 				Divider()
-				Button(action: { showOptionsSheet = true }) {
+				Button(action: { activeSheet = .options }) {
 					Label("Profiles, Theme & Gyro...", systemImage: "slider.horizontal.3")
 				}
 			} label: {
@@ -117,7 +129,7 @@ struct VirtualGamepadEditorHUD: View {
 			}
 			.disabled(!store.canRedo)
 
-			Button(action: { showAddSheet = true }) {
+			Button(action: { activeSheet = .add }) {
 				HStack(spacing: 4) {
 					Image(systemName: "plus.circle.fill")
 						.font(.system(size: 13))
@@ -149,7 +161,7 @@ struct VirtualGamepadEditorHUD: View {
 				.cornerRadius(8)
 			}
 
-			Button(action: { showOptionsSheet = true }) {
+			Button(action: { activeSheet = .options }) {
 				Image(systemName: "slider.horizontal.3")
 					.font(.system(size: 13, weight: .semibold))
 					.foregroundColor(.white)
@@ -206,7 +218,11 @@ struct VirtualGamepadEditorHUD: View {
 
 				Spacer(minLength: 4)
 
-				Button(action: { showTuneSheet = true }) {
+				Button(action: {
+					if let id = store.selectedControlId {
+						activeSheet = .tune(id)
+					}
+				}) {
 					HStack(spacing: 4) {
 						Image(systemName: "tuningfork")
 							.font(.system(size: 11))

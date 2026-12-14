@@ -191,8 +191,7 @@ final class SmartTextDispatcher {
 		}
 
 		// 3. Raw HID Scancodes mode (games / lock screen / legacy terminals)
-		let useScancodes = (SettingsHandler.keyboardInputMode == .hidScancodes) ||
-			(SettingsHandler.cyrillicInputMode == .scancode && SettingsHandler.keyboardInputMode != .smartUnicode)
+		let useScancodes = (SettingsHandler.keyboardInputMode == .hidScancodes)
 		if useScancodes && !pressEnterAfter {
 			flushBatchNow()
 			enqueueViaScancodes(text)
