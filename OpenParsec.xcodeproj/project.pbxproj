@@ -19,6 +19,7 @@
 		B38220000000000000000013 /* WorkModeHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38220000000000000000014 /* WorkModeHUD.swift */; };
 		B38220000000000000000015 /* AppCustomization.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38220000000000000000016 /* AppCustomization.swift */; };
 		B38220000000000000000017 /* QuickMagnifierView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38220000000000000000018 /* QuickMagnifierView.swift */; };
+		B38220000000000000000019 /* DirectConnectPro.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3822000000000000000001A /* DirectConnectPro.swift */; };
 		A27110000000000000000001 /* ConnectionAttemptPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A27110000000000000000002 /* ConnectionAttemptPolicy.swift */; };
 		170E0A772BEF5AFF00B0EA32 /* ParsecViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 170E0A762BEF5AFF00B0EA32 /* ParsecViewController.swift */; };
 		17374D412CB8E35D00EDCEE7 /* KeyCodeTranslators.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17374D402CB8E35500EDCEE7 /* KeyCodeTranslators.swift */; };
@@ -85,6 +86,7 @@
 		B38220000000000000000014 /* WorkModeHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkModeHUD.swift; sourceTree = "<group>"; };
 		B38220000000000000000016 /* AppCustomization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCustomization.swift; sourceTree = "<group>"; };
 		B38220000000000000000018 /* QuickMagnifierView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickMagnifierView.swift; sourceTree = "<group>"; };
+		B3822000000000000000001A /* DirectConnectPro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectConnectPro.swift; sourceTree = "<group>"; };
 		A27110000000000000000002 /* ConnectionAttemptPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionAttemptPolicy.swift; sourceTree = "<group>"; };
 		170E0A762BEF5AFF00B0EA32 /* ParsecViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParsecViewController.swift; sourceTree = "<group>"; };
 		17374D402CB8E35500EDCEE7 /* KeyCodeTranslators.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyCodeTranslators.swift; sourceTree = "<group>"; };
@@ -180,6 +182,7 @@
 				B38220000000000000000014 /* WorkModeHUD.swift */,
 				B38220000000000000000016 /* AppCustomization.swift */,
 				B38220000000000000000018 /* QuickMagnifierView.swift */,
+				B3822000000000000000001A /* DirectConnectPro.swift */,
 				A27110000000000000000002 /* ConnectionAttemptPolicy.swift */,
 				E76224A02F8C017700A2F86F /* ParsecBackgroundManager.swift */,
 				E762250A2F8D0A0000A2F86F /* PictureInPictureManager.swift */,
@@ -339,6 +342,7 @@
 				B38220000000000000000013 /* WorkModeHUD.swift in Sources */,
 				B38220000000000000000015 /* AppCustomization.swift in Sources */,
 				B38220000000000000000017 /* QuickMagnifierView.swift in Sources */,
+				B38220000000000000000019 /* DirectConnectPro.swift in Sources */,
 				A27110000000000000000001 /* ConnectionAttemptPolicy.swift in Sources */,
 				FC16A7AD29A97BDA00BB70A7 /* Shared.swift in Sources */,
 				84480EBE2ADC4FDA007DE5F1 /* GameController.swift in Sources */,

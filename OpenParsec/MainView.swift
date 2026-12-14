@@ -43,11 +43,13 @@ struct MainView: View {
 	@State var refreshError: String?
 
 	@State var inSettings: Bool = false
+	@State var showDirectTools: Bool = false
 	@State var sessionExpired: Bool = false
 
 	@State private var lastHostShown: String?
 	@ObservedObject private var settingsStore = SettingsStore.shared
 	@ObservedObject private var optimizer = ConnectionOptimizer.shared
+	@ObservedObject private var direct = DirectConnectManager.shared
 
 	private var theme: AppThemeStyle { settingsStore.appTheme }
 	private var accent: Color { settingsStore.appAccent.color }
@@ -118,12 +120,12 @@ struct MainView: View {
 					// Hosts page
 					ScrollView(.vertical) {
 						VStack {
-							// Live Connection Booster status badge (Wi-Fi vs 4G/5G + Res + Bitrate + H.265 + BUD/SCTP)
+							// Live Connection Booster status badge (Wi-Fi vs 4G/5G + VPN + Res + Bitrate + H.265 + BUD/SCTP)
 							HStack(spacing: 5) {
-								Image(systemName: optimizer.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
+								Image(systemName: direct.isVpnActive ? "lock.shield.fill" : (optimizer.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi"))
 									.font(.system(size: 11, weight: .bold))
 									.foregroundColor(accent)
-								Text(optimizer.isOnCellular ? "4G/5G" : "Wi-Fi")
+								Text(direct.isVpnActive ? "\(optimizer.isOnCellular ? "4G/5G" : "Wi-Fi") + VPN" : (optimizer.isOnCellular ? "4G/5G" : "Wi-Fi"))
 									.font(.system(size: 11, weight: .bold))
 								if optimizer.isOnCellular, let badge = settingsStore.cellularResolution.shortBadge, settingsStore.autoNetworkProfiles {
 									Text("• \(badge)")
@@ -150,6 +152,58 @@ struct MainView: View {
 							.background(Capsule().fill(theme.cardBackground))
 							.overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 0.9))
 							.padding(.bottom, 4)
+
+							// Direct Connect Pro Quick Bar: 1-Tap Wake-on-LAN + Ping / Route Test
+							HStack(spacing: 8) {
+								Button(action: {
+									if settingsStore.wolMacAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+										showDirectTools = true
+									} else {
+										direct.sendWakeOnLan()
+									}
+								}) {
+									HStack(spacing: 5) {
+										Image(systemName: "bolt.fill")
+											.font(.system(size: 12, weight: .bold))
+										Text(L("direct.wol.short"))
+											.font(.system(size: 12, weight: .bold))
+									}
+									.foregroundColor(theme.foreground)
+									.frame(maxWidth: .infinity)
+									.padding(.vertical, 8)
+									.background(theme.cardBackground)
+									.overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.35), lineWidth: 0.9))
+									.cornerRadius(10)
+								}
+
+								Button(action: { showDirectTools = true }) {
+									HStack(spacing: 5) {
+										Image(systemName: "waveform.path.ecg")
+											.font(.system(size: 12, weight: .bold))
+											.foregroundColor(accent)
+										Text(L("direct.ping.short"))
+											.font(.system(size: 12, weight: .bold))
+									}
+									.foregroundColor(theme.foreground)
+									.frame(maxWidth: .infinity)
+									.padding(.vertical, 8)
+									.background(theme.cardBackground)
+									.overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.35), lineWidth: 0.9))
+									.cornerRadius(10)
+								}
+							}
+							.frame(maxWidth: 400)
+							.padding(.bottom, 4)
+
+							if let wolMsg = direct.wolStatusText {
+								Text(wolMsg)
+									.font(.system(size: 12, weight: .semibold))
+									.foregroundColor(accent)
+									.padding(.horizontal, 10)
+									.padding(.vertical, 4)
+									.background(theme.cardBackground)
+									.cornerRadius(8)
+							}
 
 							if sessionExpired {
 								HStack {
@@ -487,9 +541,13 @@ struct MainView: View {
 		.foregroundColor(theme.foreground)
 		.accentColor(accent)
 		.preferredColorScheme(theme.colorScheme)
+		.sheet(isPresented: $showDirectTools) {
+			DirectConnectProSheet(isPresented: $showDirectTools)
+		}
 	}
 
 	func initView() {
+		DirectConnectManager.shared.refreshVpnStatus()
 		lastHostShown = ParsecBackgroundManager.shared.lastPeerId != nil ? ParsecBackgroundManager.shared.lastHostname : nil
 		if hosts.isEmpty && !MainView.lastHosts.isEmpty {
 			hosts = MainView.lastHosts

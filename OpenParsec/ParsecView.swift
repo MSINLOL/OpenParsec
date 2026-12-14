@@ -380,6 +380,7 @@ struct ParsecView: View {
 	@ObservedObject var gamepadStore = VirtualGamepadStore.shared
 	@ObservedObject var workStore = WorkModeStore.shared
 	@ObservedObject var optimizer = ConnectionOptimizer.shared
+	@ObservedObject var direct = DirectConnectManager.shared
 
 	private var accent: Color { settingsStore.appAccent.color }
 	private var hudScale: CGFloat { CGFloat(settingsStore.hudButtonScale) }
@@ -1271,17 +1272,25 @@ struct ParsecView: View {
 					.font(.system(size: 10, weight: .bold))
 					.lineLimit(1)
 				Spacer()
-				Text(qLabel)
-					.font(.system(size: 10, weight: .bold))
-					.foregroundColor(qColor)
+				Text(direct.routeKind.badgeText)
+					.font(.system(size: 8.5, weight: .bold))
+					.foregroundColor(.black)
+					.padding(.horizontal, 5)
+					.padding(.vertical, 1.5)
+					.background(direct.routeKind.color)
+					.cornerRadius(4)
 			}
-			HStack(spacing: 6) {
+			HStack(spacing: 5) {
 				Text("\(Int(round(optimizer.currentPingMs)))ms")
 				Text("•").opacity(0.4)
 				Text("\(L("net.diag.jitter")) \(Int(round(optimizer.jitterMs)))ms")
 				Text("•").opacity(0.4)
 				Text("\(L("net.diag.loss")) \(String(format: "%.1f%%", optimizer.packetLossPercent))")
 					.foregroundColor(optimizer.packetLossPercent >= 2.0 ? .red : (optimizer.packetLossPercent >= 0.8 ? .yellow : settingsStore.appTheme.foreground))
+				Spacer()
+				Text(qLabel)
+					.font(.system(size: 9, weight: .bold))
+					.foregroundColor(qColor)
 			}
 			.font(.system(size: 9.5, weight: .medium, design: .monospaced))
 			.frame(maxWidth: .infinity, alignment: .leading)
@@ -1459,6 +1468,7 @@ struct ParsecView: View {
 		parsecViewController.metalRenderer?.setMagnifier(layer: nil, uvRect: nil)
 		SmartTextDispatcher.reset()
 		ConnectionOptimizer.shared.resetSession()
+		DirectConnectManager.shared.resetSession()
 		CParsec.sendReleaseMessage()
 		parsecViewController.virtualGamepadOverlay?.releaseAllInputs()
 		VirtualGamepadStore.shared.onScopeZoomChanged = nil

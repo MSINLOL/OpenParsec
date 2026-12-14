@@ -70,7 +70,14 @@ final class SettingsStore: ObservableObject {
 			"lowLatencyFrameDrain": true,
 			"smartUpnp": true,
 			"customClientPort": 0,
-			"networkFailReconnectSec": 1.5
+			"networkFailReconnectSec": 1.5,
+			// v8 Direct Connect Pro
+			"wolMacAddress": "",
+			"wolBroadcastHost": "255.255.255.255",
+			"wolPort": 9,
+			"directPingHost": "",
+			"customParsecAddress": "",
+			"customStunAddress": ""
 		])
 		// values saved back when saving was off would now always apply
 		if defaults.object(forKey: "saveSessionSettings") as? Bool == false {
@@ -398,6 +405,38 @@ final class SettingsStore: ObservableObject {
 		get { let v = defaults.double(forKey: "networkFailReconnectSec"); return v >= 0.8 ? v : 1.5 }
 		set { store(newValue, "networkFailReconnectSec") }
 	}
+
+	// MARK: - v8 Direct Connect Pro
+
+	var wolMacAddress: String {
+		get { defaults.string(forKey: "wolMacAddress") ?? "" }
+		set { store(newValue, "wolMacAddress") }
+	}
+
+	var wolBroadcastHost: String {
+		get { let v = defaults.string(forKey: "wolBroadcastHost") ?? ""; return v.isEmpty ? "255.255.255.255" : v }
+		set { store(newValue, "wolBroadcastHost") }
+	}
+
+	var wolPort: Int {
+		get { let v = defaults.integer(forKey: "wolPort"); return v > 0 ? v : 9 }
+		set { store(newValue, "wolPort") }
+	}
+
+	var directPingHost: String {
+		get { defaults.string(forKey: "directPingHost") ?? "" }
+		set { store(newValue, "directPingHost") }
+	}
+
+	var customParsecAddress: String {
+		get { defaults.string(forKey: "customParsecAddress") ?? "" }
+		set { store(newValue, "customParsecAddress") }
+	}
+
+	var customStunAddress: String {
+		get { defaults.string(forKey: "customStunAddress") ?? "" }
+		set { store(newValue, "customStunAddress") }
+	}
 }
 
 struct SettingsHandler {
@@ -464,4 +503,10 @@ struct SettingsHandler {
 	static var smartUpnp: Bool { get { SettingsStore.shared.smartUpnp } set { SettingsStore.shared.smartUpnp = newValue } }
 	static var customClientPort: Int { get { SettingsStore.shared.customClientPort } set { SettingsStore.shared.customClientPort = newValue } }
 	static var networkFailReconnectSec: Double { get { SettingsStore.shared.networkFailReconnectSec } set { SettingsStore.shared.networkFailReconnectSec = newValue } }
+	static var wolMacAddress: String { get { SettingsStore.shared.wolMacAddress } set { SettingsStore.shared.wolMacAddress = newValue } }
+	static var wolBroadcastHost: String { get { SettingsStore.shared.wolBroadcastHost } set { SettingsStore.shared.wolBroadcastHost = newValue } }
+	static var wolPort: Int { get { SettingsStore.shared.wolPort } set { SettingsStore.shared.wolPort = newValue } }
+	static var directPingHost: String { get { SettingsStore.shared.directPingHost } set { SettingsStore.shared.directPingHost = newValue } }
+	static var customParsecAddress: String { get { SettingsStore.shared.customParsecAddress } set { SettingsStore.shared.customParsecAddress = newValue } }
+	static var customStunAddress: String { get { SettingsStore.shared.customStunAddress } set { SettingsStore.shared.customStunAddress = newValue } }
 }

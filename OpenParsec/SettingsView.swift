@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
 	@Binding var visible: Bool
 	@ObservedObject private var settings = SettingsStore.shared
+	@State private var showDirectProSheet: Bool = false
 
 	let resolutionChoices: [Choice<ParsecResolution>]
 
@@ -106,6 +107,9 @@ struct SettingsView: View {
 		.accentColor(accent)
 		.preferredColorScheme(theme.colorScheme)
 		.scaleEffect(visible ? 1 : 0, anchor: .zero)
+		.sheet(isPresented: $showDirectProSheet) {
+			DirectConnectProSheet(isPresented: $showDirectProSheet)
+		}
 	}
 
 	// MARK: - Sections
@@ -308,6 +312,13 @@ struct SettingsView: View {
 						Choice("12000", 12000)
 					])
 				}
+				CatItem(L("direct.title")) {
+					Button(action: { showDirectProSheet = true }) {
+						Text(L("direct.openTools"))
+							.font(.system(size: 13, weight: .bold))
+							.foregroundColor(accent)
+					}
+				}
 			}
 		}
 	}
@@ -490,7 +501,7 @@ struct SettingsView: View {
 		let info = Bundle.main.infoDictionary
 		let version = info?["CFBundleShortVersionString"] as? String ?? "Unknown version"
 		let commit = info?["GitCommitInfo"] as? String ?? "Unknown commit"
-		return "OpenParsec Ultimate v7.5 Network Pro (\(version)-\(commit))"
+		return "OpenParsec Ultimate v8 Direct Connect Pro (\(version)-\(commit))"
 	}
 }
 

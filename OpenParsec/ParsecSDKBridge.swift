@@ -182,6 +182,7 @@ class ParsecSDKBridge: ParsecService {
 				let line = "[\(level == LOG_DEBUG ? "D" : "I")] \(String(cString: msg))"
 				os_log("%{public}@", log: sdkLog, type: level == LOG_DEBUG ? .info : .default, line)
 				ConnectionLog.shared.add("sdk \(line)")
+				DirectConnectManager.shared.ingestSdkLog(line)
 				if line.contains("signal_") && line.contains("] = -") {
 					let at = Date()
 					DispatchQueue.main.async { CParsec.setupError = (line, at) }
@@ -193,7 +194,16 @@ class ParsecSDKBridge: ParsecService {
 		self._audioPtr = UnsafeRawPointer(_audio)
 
 		do {
-			let reservedCfg = ["ssHost": "kessel-ws.parsec.app"]
+			var reservedCfg: [String: String] = ["ssHost": "kessel-ws.parsec.app"]
+			let customAddr = SettingsHandler.customParsecAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+			if !customAddr.isEmpty {
+				reservedCfg["customAddress"] = customAddr
+			}
+			let customStun = SettingsHandler.customStunAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+			if !customStun.isEmpty {
+				reservedCfg["stunAddress"] = customStun
+				reservedCfg["clientStunAddress"] = customStun
+			}
 			let json = JSONEncoder()
 			var jsonData = try json.encode(reservedCfg)
 			jsonData.append(0)
@@ -202,7 +212,7 @@ class ParsecSDKBridge: ParsecService {
 				clientPort: Int32(SettingsHandler.customClientPort),
 				hostPort: 0
 			)
-			appNote("[init] upnp=\(parsecCfg.upnp) clientPort=\(parsecCfg.clientPort)")
+			appNote("[init] upnp=\(parsecCfg.upnp) clientPort=\(parsecCfg.clientPort)\(customAddr.isEmpty ? "" : " customAddr=\(customAddr)")\(customStun.isEmpty ? "" : " stun=\(customStun)")")
 			jsonData.withUnsafeBytes { (jsonStrBPtr: UnsafeRawBufferPointer) in
 				guard let jsonStrPtr = jsonStrBPtr.baseAddress else {
 					return
@@ -222,6 +232,7 @@ class ParsecSDKBridge: ParsecService {
 	}
 
 	func connect(_ peerID: String) -> ParsecStatus {
+		DirectConnectManager.shared.beginSession()
 		var decoders = [ParsecDecoder](repeating: ParsecDecoder(), count: 8)
 		let count = Int(ParsecGetDecoders(&decoders, UInt32(decoders.count)))
 		let list = decoders.prefix(count).map { d -> String in
