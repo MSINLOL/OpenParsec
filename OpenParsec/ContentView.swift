@@ -10,6 +10,7 @@ enum ViewType {
 
 struct ContentView: View {
 	@State var curView: ViewType = .login
+	@ObservedObject private var settings = SettingsStore.shared
 
 	let defaultTransition = AnyTransition.move(edge: .trailing)
 
@@ -27,6 +28,8 @@ struct ContentView: View {
 				TestView(self)
 			 }
 		}
+		.accentColor(settings.appAccent.color)
+		.preferredColorScheme(settings.appTheme.colorScheme)
 		.onAppear(perform: initApp)
 		.background(Rectangle().fill(Color.black).edgesIgnoringSafeArea(.all))
 	}

@@ -6,14 +6,17 @@ private let nv12Source = """
 #include <metal_stdlib>
 using namespace metal;
 struct VOut { float4 pos [[position]]; float2 uv; };
-vertex VOut vs(uint vid [[vertex_id]]) {
+vertex VOut vs(uint vid [[vertex_id]], constant float4 &uvRect [[buffer(0)]]) {
 	float2 p = float2(float(vid & 1), float(vid >> 1));
 	VOut o;
 	o.pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
-	o.uv = p;
+	o.uv = uvRect.xy + p * uvRect.zw;
 	return o;
 }
 fragment float4 fs(VOut in [[stage_in]], texture2d<float> yt [[texture(0)]], texture2d<float> ct [[texture(1)]], sampler s [[sampler(0)]]) {
+	if (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0) {
+		return float4(0.05, 0.06, 0.09, 1.0);
+	}
 	float y = (yt.sample(s, in.uv).r - 0.0625) * 1.164;
 	float2 c = ct.sample(s, in.uv).rg - 0.5;
 	return float4(y + 1.793 * c.y, y - 0.213 * c.x - 0.533 * c.y, y + 2.112 * c.x, 1.0);
@@ -52,6 +55,9 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	private var running = false
 	private var redraw = true
 	private var layer: CAMetalLayer?
+	private weak var magnifierLayer: CAMetalLayer?
+	private var magnifierUV = SIMD4<Float>(0, 0, 1, 1)
+	private var publishedFrameSize = CGSize.zero
 	private var pollTimeout: UInt32 = 16
 	private let stopped = DispatchSemaphore(value: 0)
 	private var lastCommitted: MTLCommandBuffer?
@@ -105,6 +111,31 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		lastShownArrival = 0
 		lock.lock()
 		redraw = true
+		lock.unlock()
+	}
+
+	var currentFrameSize: CGSize {
+		lock.lock()
+		let s = publishedFrameSize
+		lock.unlock()
+		return s
+	}
+
+	/// Attaches or updates a secondary CAMetalLayer for the live GPU Quick Magnifier Lens.
+	func setMagnifier(layer: CAMetalLayer?, uvRect: CGRect?) {
+		lock.lock()
+		magnifierLayer = layer
+		if let r = uvRect {
+			magnifierUV = SIMD4<Float>(
+				Float(r.origin.x),
+				Float(r.origin.y),
+				Float(max(0.001, r.size.width)),
+				Float(max(0.001, r.size.height))
+			)
+		}
+		if layer != nil {
+			redraw = true
+		}
 		lock.unlock()
 	}
 
@@ -189,6 +220,9 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 		current = slot
 		newFrame = true
 		frameSize = CGSize(width: w, height: h)
+		lock.lock()
+		publishedFrameSize = frameSize
+		lock.unlock()
 		if #available(iOS 15.0, *) {
 			PictureInPictureManager.shared.feedFrame(f, image)
 		}
@@ -204,6 +238,8 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 	private func present() {
 		lock.lock()
 		let layer = self.layer
+		let magLayer = self.magnifierLayer
+		let magUV = self.magnifierUV
 		lock.unlock()
 		guard let drawable = layer?.nextDrawable() else {
 			retryPresent()
@@ -223,14 +259,39 @@ class ParsecMetalRenderer: NSObject, MTKViewDelegate {
 			let s = min(d.width / frameSize.width, d.height / frameSize.height)
 			let w = frameSize.width * s
 			let h = frameSize.height * s
+			var fullUV = SIMD4<Float>(0, 0, 1, 1)
 			enc.setViewport(MTLViewport(originX: Double((d.width - w) / 2), originY: Double((d.height - h) / 2), width: Double(w), height: Double(h), znear: 0, zfar: 1))
 			enc.setRenderPipelineState(pipeline)
+			enc.setVertexBytes(&fullUV, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
 			enc.setFragmentTexture(p.y, index: 0)
 			enc.setFragmentTexture(p.c, index: 1)
 			enc.setFragmentSamplerState(sampler, index: 0)
 			enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 		}
 		enc.endEncoding()
+
+		// Optional GPU Magnifier Lens second pass (native NV12 quality at full stream FPS)
+		if current >= 0, let p = planes[current],
+		   let magLayer = magLayer,
+		   magLayer.drawableSize.width >= 4, magLayer.drawableSize.height >= 4,
+		   let magDrawable = magLayer.nextDrawable() {
+			let magPass = MTLRenderPassDescriptor()
+			magPass.colorAttachments[0].texture = magDrawable.texture
+			magPass.colorAttachments[0].loadAction = .clear
+			magPass.colorAttachments[0].clearColor = MTLClearColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1)
+			magPass.colorAttachments[0].storeAction = .store
+			if let magEnc = cb.makeRenderCommandEncoder(descriptor: magPass) {
+				var uv = magUV
+				magEnc.setRenderPipelineState(pipeline)
+				magEnc.setVertexBytes(&uv, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+				magEnc.setFragmentTexture(p.y, index: 0)
+				magEnc.setFragmentTexture(p.c, index: 1)
+				magEnc.setFragmentSamplerState(sampler, index: 0)
+				magEnc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+				magEnc.endEncoding()
+				cb.present(magDrawable)
+			}
+		}
 		#if !targetEnvironment(simulator)
 		let arrivedAt = collectStats && lastArrival > lastShownArrival ? lastArrival : 0
 		lastShownArrival = lastArrival

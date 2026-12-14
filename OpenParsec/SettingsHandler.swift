@@ -10,7 +10,7 @@ final class SettingsStore: ObservableObject {
 			"rendererChoice": RendererType.metal.rawValue,
 			"resolution": ParsecResolution.client.rawValue,
 			"bitrate": 0,
-			"decoder": DecoderPref.h264.rawValue,
+			"decoder": DecoderPref.h265.rawValue,
 			"cursorMode": CursorMode.touchpad.rawValue,
 			"cursorMomentum": true,
 			"tapToDrag": false,
@@ -34,11 +34,36 @@ final class SettingsStore: ObservableObject {
 			"errorPrompts": false,
 			"showConnectionLog": true,
 			"autoConnectOnLaunch": false,
-			"savedZoomEnabled": false,
+			"savedZoomEnabled": true,
 			"savedConstantFps": false,
 			"appLanguage": AppLanguage.system.rawValue,
 			"hostLayoutShortcut": HostLayoutShortcut.altShift.rawValue,
-			"cyrillicInputMode": CyrillicInputMode.smartPaste.rawValue
+			"cyrillicInputMode": CyrillicInputMode.smartPaste.rawValue,
+			// v7 Full App Customization + Keyboard + Magnifier + Connection Booster
+			"appTheme": AppThemeStyle.dark.rawValue,
+			"appAccent": AppAccentPreset.cyan.rawValue,
+			"hudSide": HudSide.left.rawValue,
+			"hudButtonScale": 1.0,
+			"hudOpacity": 0.78,
+			"showHudGamepadBtn": true,
+			"showHudWorkModeBtn": true,
+			"showHudZoomBtn": true,
+			"hideAllStats": false,
+			"threeFingerTapAction": CustomGestureAction.toggleKeyboard.rawValue,
+			"doubleTwoFingerTapZoom": true,
+			"quickZoomLevel": 2.5,
+			"magnifierZoomLevel": 3.2,
+			"magnifierSize": 168.0,
+			"keyboardInputMode": KeyboardInputMode.smartUnicode.rawValue,
+			"autoNetworkProfiles": true,
+			"wifiBitrateMbps": 30,
+			"cellularBitrateMbps": 10,
+			"wifiFps": 60,
+			"cellularFps": 60,
+			"cellularForceH265": true,
+			"adaptiveBitrateEnabled": true,
+			"maxAutoReconnectAttempts": 8,
+			"fastConnectTimeoutSec": 12
 		])
 		// values saved back when saving was off would now always apply
 		if defaults.object(forKey: "saveSessionSettings") as? Bool == false {
@@ -212,6 +237,128 @@ final class SettingsStore: ObservableObject {
 		get { CyrillicInputMode(rawValue: defaults.string(forKey: "cyrillicInputMode") ?? "") ?? .smartPaste }
 		set { store(newValue.rawValue, "cyrillicInputMode") }
 	}
+
+	// MARK: - v7 Customization, Keyboard, Magnifier & Network Booster
+
+	var appTheme: AppThemeStyle {
+		get { AppThemeStyle(rawValue: defaults.string(forKey: "appTheme") ?? "") ?? .dark }
+		set { store(newValue.rawValue, "appTheme") }
+	}
+
+	var appAccent: AppAccentPreset {
+		get { AppAccentPreset(rawValue: defaults.string(forKey: "appAccent") ?? "") ?? .cyan }
+		set { store(newValue.rawValue, "appAccent") }
+	}
+
+	var hudSide: HudSide {
+		get { HudSide(rawValue: defaults.string(forKey: "hudSide") ?? "") ?? .left }
+		set { store(newValue.rawValue, "hudSide") }
+	}
+
+	var hudButtonScale: Double {
+		get { let v = defaults.double(forKey: "hudButtonScale"); return v >= 0.7 ? v : 1.0 }
+		set { store(newValue, "hudButtonScale") }
+	}
+
+	var hudOpacity: Double {
+		get { let v = defaults.double(forKey: "hudOpacity"); return v >= 0.2 ? v : 0.78 }
+		set { store(newValue, "hudOpacity") }
+	}
+
+	var showHudGamepadBtn: Bool {
+		get { defaults.bool(forKey: "showHudGamepadBtn") }
+		set { store(newValue, "showHudGamepadBtn") }
+	}
+
+	var showHudWorkModeBtn: Bool {
+		get { defaults.bool(forKey: "showHudWorkModeBtn") }
+		set { store(newValue, "showHudWorkModeBtn") }
+	}
+
+	var showHudZoomBtn: Bool {
+		get { defaults.bool(forKey: "showHudZoomBtn") }
+		set { store(newValue, "showHudZoomBtn") }
+	}
+
+	var hideAllStats: Bool {
+		get { defaults.bool(forKey: "hideAllStats") }
+		set { store(newValue, "hideAllStats") }
+	}
+
+	var threeFingerTapAction: CustomGestureAction {
+		get { CustomGestureAction(rawValue: defaults.string(forKey: "threeFingerTapAction") ?? "") ?? .toggleKeyboard }
+		set { store(newValue.rawValue, "threeFingerTapAction") }
+	}
+
+	var doubleTwoFingerTapZoom: Bool {
+		get { defaults.bool(forKey: "doubleTwoFingerTapZoom") }
+		set { store(newValue, "doubleTwoFingerTapZoom") }
+	}
+
+	var quickZoomLevel: Double {
+		get { let v = defaults.double(forKey: "quickZoomLevel"); return v >= 1.5 ? v : 2.5 }
+		set { store(newValue, "quickZoomLevel") }
+	}
+
+	var magnifierZoomLevel: Double {
+		get { let v = defaults.double(forKey: "magnifierZoomLevel"); return v >= 1.8 ? v : 3.2 }
+		set { store(newValue, "magnifierZoomLevel") }
+	}
+
+	var magnifierSize: Double {
+		get { let v = defaults.double(forKey: "magnifierSize"); return v >= 120 ? v : 168.0 }
+		set { store(newValue, "magnifierSize") }
+	}
+
+	var keyboardInputMode: KeyboardInputMode {
+		get { KeyboardInputMode(rawValue: defaults.string(forKey: "keyboardInputMode") ?? "") ?? .smartUnicode }
+		set { store(newValue.rawValue, "keyboardInputMode") }
+	}
+
+	var autoNetworkProfiles: Bool {
+		get { defaults.bool(forKey: "autoNetworkProfiles") }
+		set { store(newValue, "autoNetworkProfiles") }
+	}
+
+	var wifiBitrateMbps: Int {
+		get { defaults.integer(forKey: "wifiBitrateMbps") }
+		set { store(newValue, "wifiBitrateMbps") }
+	}
+
+	var cellularBitrateMbps: Int {
+		get { defaults.integer(forKey: "cellularBitrateMbps") }
+		set { store(newValue, "cellularBitrateMbps") }
+	}
+
+	var wifiFps: Int {
+		get { defaults.integer(forKey: "wifiFps") }
+		set { store(newValue, "wifiFps") }
+	}
+
+	var cellularFps: Int {
+		get { defaults.integer(forKey: "cellularFps") }
+		set { store(newValue, "cellularFps") }
+	}
+
+	var cellularForceH265: Bool {
+		get { defaults.bool(forKey: "cellularForceH265") }
+		set { store(newValue, "cellularForceH265") }
+	}
+
+	var adaptiveBitrateEnabled: Bool {
+		get { defaults.bool(forKey: "adaptiveBitrateEnabled") }
+		set { store(newValue, "adaptiveBitrateEnabled") }
+	}
+
+	var maxAutoReconnectAttempts: Int {
+		get { let v = defaults.integer(forKey: "maxAutoReconnectAttempts"); return v >= 1 ? v : 8 }
+		set { store(newValue, "maxAutoReconnectAttempts") }
+	}
+
+	var fastConnectTimeoutSec: Int {
+		get { let v = defaults.integer(forKey: "fastConnectTimeoutSec"); return v >= 6 ? v : 12 }
+		set { store(newValue, "fastConnectTimeoutSec") }
+	}
 }
 
 struct SettingsHandler {
@@ -248,4 +395,28 @@ struct SettingsHandler {
 	static var appLanguage: AppLanguage { get { SettingsStore.shared.appLanguage } set { SettingsStore.shared.appLanguage = newValue } }
 	static var hostLayoutShortcut: HostLayoutShortcut { get { SettingsStore.shared.hostLayoutShortcut } set { SettingsStore.shared.hostLayoutShortcut = newValue } }
 	static var cyrillicInputMode: CyrillicInputMode { get { SettingsStore.shared.cyrillicInputMode } set { SettingsStore.shared.cyrillicInputMode = newValue } }
+	static var appTheme: AppThemeStyle { get { SettingsStore.shared.appTheme } set { SettingsStore.shared.appTheme = newValue } }
+	static var appAccent: AppAccentPreset { get { SettingsStore.shared.appAccent } set { SettingsStore.shared.appAccent = newValue } }
+	static var hudSide: HudSide { get { SettingsStore.shared.hudSide } set { SettingsStore.shared.hudSide = newValue } }
+	static var hudButtonScale: Double { get { SettingsStore.shared.hudButtonScale } set { SettingsStore.shared.hudButtonScale = newValue } }
+	static var hudOpacity: Double { get { SettingsStore.shared.hudOpacity } set { SettingsStore.shared.hudOpacity = newValue } }
+	static var showHudGamepadBtn: Bool { get { SettingsStore.shared.showHudGamepadBtn } set { SettingsStore.shared.showHudGamepadBtn = newValue } }
+	static var showHudWorkModeBtn: Bool { get { SettingsStore.shared.showHudWorkModeBtn } set { SettingsStore.shared.showHudWorkModeBtn = newValue } }
+	static var showHudZoomBtn: Bool { get { SettingsStore.shared.showHudZoomBtn } set { SettingsStore.shared.showHudZoomBtn = newValue } }
+	static var hideAllStats: Bool { get { SettingsStore.shared.hideAllStats } set { SettingsStore.shared.hideAllStats = newValue } }
+	static var threeFingerTapAction: CustomGestureAction { get { SettingsStore.shared.threeFingerTapAction } set { SettingsStore.shared.threeFingerTapAction = newValue } }
+	static var doubleTwoFingerTapZoom: Bool { get { SettingsStore.shared.doubleTwoFingerTapZoom } set { SettingsStore.shared.doubleTwoFingerTapZoom = newValue } }
+	static var quickZoomLevel: Double { get { SettingsStore.shared.quickZoomLevel } set { SettingsStore.shared.quickZoomLevel = newValue } }
+	static var magnifierZoomLevel: Double { get { SettingsStore.shared.magnifierZoomLevel } set { SettingsStore.shared.magnifierZoomLevel = newValue } }
+	static var magnifierSize: Double { get { SettingsStore.shared.magnifierSize } set { SettingsStore.shared.magnifierSize = newValue } }
+	static var keyboardInputMode: KeyboardInputMode { get { SettingsStore.shared.keyboardInputMode } set { SettingsStore.shared.keyboardInputMode = newValue } }
+	static var autoNetworkProfiles: Bool { get { SettingsStore.shared.autoNetworkProfiles } set { SettingsStore.shared.autoNetworkProfiles = newValue } }
+	static var wifiBitrateMbps: Int { get { SettingsStore.shared.wifiBitrateMbps } set { SettingsStore.shared.wifiBitrateMbps = newValue } }
+	static var cellularBitrateMbps: Int { get { SettingsStore.shared.cellularBitrateMbps } set { SettingsStore.shared.cellularBitrateMbps = newValue } }
+	static var wifiFps: Int { get { SettingsStore.shared.wifiFps } set { SettingsStore.shared.wifiFps = newValue } }
+	static var cellularFps: Int { get { SettingsStore.shared.cellularFps } set { SettingsStore.shared.cellularFps = newValue } }
+	static var cellularForceH265: Bool { get { SettingsStore.shared.cellularForceH265 } set { SettingsStore.shared.cellularForceH265 = newValue } }
+	static var adaptiveBitrateEnabled: Bool { get { SettingsStore.shared.adaptiveBitrateEnabled } set { SettingsStore.shared.adaptiveBitrateEnabled = newValue } }
+	static var maxAutoReconnectAttempts: Int { get { SettingsStore.shared.maxAutoReconnectAttempts } set { SettingsStore.shared.maxAutoReconnectAttempts = newValue } }
+	static var fastConnectTimeoutSec: Int { get { SettingsStore.shared.fastConnectTimeoutSec } set { SettingsStore.shared.fastConnectTimeoutSec = newValue } }
 }

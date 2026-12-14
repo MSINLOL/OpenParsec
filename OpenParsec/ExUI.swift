@@ -6,6 +6,7 @@ import SwiftUI
  * Displays a title before the start of a list.
  */
 struct CatTitle: View {
+	@ObservedObject private var settings = SettingsStore.shared
 	var text: String
 
 	init(_ text: String) {
@@ -15,10 +16,14 @@ struct CatTitle: View {
 	var body: some View {
 		HStack {
 			Text(text)
+				.font(.system(size: 13, weight: .bold))
+				.foregroundColor(settings.appAccent.color)
+				.textCase(.uppercase)
 			Spacer()
 		}
 		.padding(.horizontal)
-		.padding(.vertical, 4)
+		.padding(.top, 10)
+		.padding(.bottom, 2)
 	}
 }
 
@@ -29,6 +34,7 @@ struct CatTitle: View {
  * Use of `CatItem`s is recommended.
  */
 struct CatList<Content: View>: View {
+	@ObservedObject private var settings = SettingsStore.shared
 	var content: () -> Content
 
 	init(@ViewBuilder content: @escaping () -> Content) {
@@ -36,9 +42,16 @@ struct CatList<Content: View>: View {
 	}
 
 	var body: some View {
-		VStack(content: content)
+		VStack(spacing: 8, content: content)
 			.padding(.vertical, 10)
-			.background(Rectangle().fill(Color("BackgroundTab")).cornerRadius(10))
+			.background(
+				RoundedRectangle(cornerRadius: 12)
+					.fill(settings.appTheme.tabBackground)
+					.overlay(
+						RoundedRectangle(cornerRadius: 12)
+							.stroke(Color.white.opacity(settings.appTheme == .light ? 0.0 : 0.07), lineWidth: 0.8)
+					)
+			)
 			.padding(.horizontal)
 	}
 }
@@ -70,16 +83,19 @@ struct CatItem<Content: View>: View {
 }
 
 struct CatSlider: View {
+	@ObservedObject private var settings = SettingsStore.shared
 	var title: String
 	var value: Binding<Double>
 	var range: ClosedRange<Double>
 	var step: Double
+	var suffix: String
 
-	init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double) {
+	init(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, suffix: String = "") {
 		self.title = title
 		self.value = value
 		self.range = range
 		self.step = step
+		self.suffix = suffix
 	}
 
 	var body: some View {
@@ -88,9 +104,12 @@ struct CatSlider: View {
 				Text(title)
 					.lineLimit(1)
 				Spacer()
-				Text(String(format: "%.1f", value.wrappedValue))
+				Text(suffix.isEmpty ? String(format: "%.1f", value.wrappedValue) : "\(String(format: step >= 1 ? "%.0f" : "%.1f", value.wrappedValue))\(suffix)")
+					.font(.system(size: 13, weight: .semibold, design: .monospaced))
+					.foregroundColor(settings.appAccent.color)
 			}
 			Slider(value: value, in: range, step: step)
+				.accentColor(settings.appAccent.color)
 		}
 		.padding(.horizontal)
 	}
@@ -192,7 +211,7 @@ struct MultiPicker<SelectionValue: Hashable>: View {
 					Image(systemName: "chevron.up.chevron.down")
 						.font(.system(size: 12))
 				}
-				.foregroundColor(Color("AccentColor"))
+				.foregroundColor(SettingsStore.shared.appAccent.color)
 			}
 			.actionSheet(isPresented: $showChoices) {
 				genActionSheet()

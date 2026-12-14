@@ -90,15 +90,19 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 	private var panHandle: UIImageView?
 	private var keyScrollView: UIScrollView?
 	private var keyBarDone: UIButton?
+	private var keyModeButton: UIButton?
+	private var keyPasteButton: UIButton?
 	private var panStartOffset: CGPoint = .zero
 	private var keyboardCoversPicture: Bool { keyboardHeight > 0 && !pinnedToKeyboard }
 	var onKeyboardVisibilityChanged: ((Bool) -> Void)?
 	var onRequestDictationBar: (() -> Void)?
+	var onThreeFingerTap: (() -> Void)?
 	var onMenuEdgeSwipe: (() -> Void)?
 	var onTopEdgeSwipe: (() -> Void)?
 	var menuEdgeSwipe: UIScreenEdgePanGestureRecognizer?
 	var menuEdgeSwipeRight: UIScreenEdgePanGestureRecognizer?
 	var topEdgeSwipe: UIScreenEdgePanGestureRecognizer?
+	var twoFingerDoubleTapRecognizer: UITapGestureRecognizer?
 	var scrollView: UIScrollView!
 	var contentView: UIView!
 	var lastLaidOutWidth: CGFloat = 0
@@ -307,7 +311,7 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		singleFingerTapGestureRecognizer.delegate = self
 		view.addGestureRecognizer(singleFingerTapGestureRecognizer)
 
-		// Add tap gesture recognizer for two-finger touch
+		// Add tap gesture recognizer for two-finger touch (Right Click)
 		let twoFingerTapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
 		twoFingerTapGestureRecognizer.numberOfTouchesRequired = 2
 		twoFingerTapGestureRecognizer.allowedTouchTypes = [0]
@@ -315,6 +319,18 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 		twoFingerTapGestureRecognizer.delaysTouchesEnded = false
 		twoFingerTapGestureRecognizer.delegate = self
 		view.addGestureRecognizer(twoFingerTapGestureRecognizer)
+
+		// Add two-finger double-tap gesture recognizer for instant Quick Zoom
+		let twoFingerDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerDoubleTap(_:)))
+		twoFingerDoubleTap.numberOfTouchesRequired = 2
+		twoFingerDoubleTap.numberOfTapsRequired = 2
+		twoFingerDoubleTap.allowedTouchTypes = [0]
+		twoFingerDoubleTap.cancelsTouchesInView = false
+		twoFingerDoubleTap.delaysTouchesEnded = false
+		twoFingerDoubleTap.delegate = self
+		view.addGestureRecognizer(twoFingerDoubleTap)
+		twoFingerTapGestureRecognizer.require(toFail: twoFingerDoubleTap)
+		twoFingerDoubleTapRecognizer = twoFingerDoubleTap
 		//		view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
 		//		view.backgroundColor = UIColor(red: 0x66, green: 0xcc, blue: 0xff, alpha: 1.0)
 
@@ -434,6 +450,8 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 
 	override func viewWillDisappear(_ animated: Bool) {
 		super.viewWillDisappear(animated)
+		SmartTextDispatcher.reset()
+		metalRenderer?.setMagnifier(layer: nil, uvRect: nil)
 		VirtualGamepadMotionManager.shared.stopSession()
 		UIApplication.shared.isIdleTimerDisabled = false
 		flushAllTouches()
@@ -719,6 +737,9 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	}
 
 	func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+		if gestureRecognizer === twoFingerDoubleTapRecognizer && !SettingsHandler.doubleTwoFingerTapZoom {
+			return false
+		}
 		if gestureRecognizer !== menuEdgeSwipe && gestureRecognizer !== menuEdgeSwipeRight && gestureRecognizer !== topEdgeSwipe,
 		   let gp = virtualGamepadOverlay, gp.shouldCaptureTouch(touch) {
 			return false
@@ -1246,8 +1267,18 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		}
 	}
 
+	@objc func handleTwoFingerDoubleTap(_ gestureRecognizer: UITapGestureRecognizer) {
+		guard SettingsHandler.doubleTwoFingerTapZoom, !twoFingerDidMove else { return }
+		let loc = gestureRecognizer.location(in: view)
+		toggleQuickZoom(atViewPoint: loc)
+	}
+
 	@objc func handleThreeFinderTap(_ gestureRecognizer: UITapGestureRecognizer) {
-		setKeyboardVisible(!keyboardVisible)
+		if let onThreeFingerTap = onThreeFingerTap {
+			onThreeFingerTap()
+		} else {
+			setKeyboardVisible(!keyboardVisible)
+		}
 	}
 
 	@objc func handleLongPress(_ gestureRecognizer: UIGestureRecognizer) {
@@ -1371,18 +1402,119 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		})
 	}
 
-	// Smart 1-Tap Cursor Zoom for Work Mode: 1.0x -> 2.4x -> 3.6x -> 1.0x
+	// Smart 1-Tap Quick Zoom: 1.0x -> quickZoomLevel -> 4.0x -> 1.0x
 	func cycleSmartZoom() {
 		let cur = scrollView.zoomScale
+		let first = CGFloat(max(1.5, min(4.5, SettingsHandler.quickZoomLevel)))
+		let second = min(5.0, max(first + 1.2, 4.0))
 		let next: CGFloat
-		if cur < 1.3 {
-			next = 2.4
-		} else if cur < 3.0 {
-			next = 3.6
+		if cur < 1.25 {
+			next = first
+		} else if cur < second - 0.35 {
+			next = second
 		} else {
 			next = 1.0
 		}
 		applySmartZoom(next)
+	}
+
+	// Instant toggle zoom (1.0x <-> quickZoomLevel) centered right on the tapped point!
+	func toggleQuickZoom(atViewPoint anchor: CGPoint?) {
+		if scrollView.zoomScale > 1.15 {
+			applySmartZoom(1.0)
+			return
+		}
+		let target = CGFloat(max(1.5, min(4.5, SettingsHandler.quickZoomLevel)))
+		zoomEnabled = true
+		guard let anchor = anchor else {
+			applySmartZoom(target)
+			return
+		}
+		let contentPt = clampToContent(contentView.convert(anchor, from: view))
+		cursorContentPos = contentPt
+		if !CParsec.mouseInfo.mousePositionRelative {
+			CParsec.sendMousePosition(Int32(contentPt.x), Int32(contentPt.y))
+		}
+		UIView.animate(withDuration: 0.22, animations: {
+			self.scrollView.zoomScale = target
+			let targetX = contentPt.x * target - self.view.bounds.width * 0.5
+			let targetY = contentPt.y * target - self.view.bounds.height * 0.5
+			let maxX = max(0, self.scrollView.contentSize.width - self.scrollView.bounds.width)
+			let maxY = max(0, self.scrollView.contentSize.height - self.scrollView.bounds.height)
+			self.scrollView.contentOffset = CGPoint(
+				x: min(max(0, targetX), maxX),
+				y: min(max(0, targetY), maxY)
+			)
+		}, completion: { _ in
+			self.updateRenderScale()
+			self.positionCursorOverlay()
+			WorkModeStore.shared.currentZoomScale = Double(self.scrollView.zoomScale)
+		})
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
+	}
+
+	// MARK: - Live GPU Magnifier Lens Helpers (v7)
+
+	var metalRenderer: ParsecMetalRenderer? {
+		(glkView as? ParsecMetalViewController)?.metalRenderer
+	}
+
+	func currentCursorViewPoint() -> CGPoint {
+		guard scrollView != nil else { return CGPoint(x: view.bounds.midX, y: view.bounds.midY) }
+		let zoom = scrollView.zoomScale
+		let off = scrollView.contentOffset
+		return CGPoint(x: cursorContentPos.x * zoom - off.x, y: cursorContentPos.y * zoom - off.y)
+	}
+
+	func streamUVRect(forViewPoint viewPt: CGPoint, zoom: CGFloat, lensSize: CGSize) -> CGRect {
+		guard contentView != nil, glkView != nil else { return CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5) }
+		let contentPt = contentView.convert(viewPt, from: view)
+		let rw = max(1, glkView.renderView.bounds.width)
+		let rh = max(1, glkView.renderView.bounds.height)
+		let rendererSize = metalRenderer?.currentFrameSize ?? .zero
+		let fw = rendererSize.width > 0 ? rendererSize.width : max(1, CGFloat(CParsec.hostWidth))
+		let fh = rendererSize.height > 0 ? rendererSize.height : max(1, CGFloat(CParsec.hostHeight))
+
+		let fitScale = min(rw / fw, rh / fh)
+		let picW = max(1, fw * fitScale)
+		let picH = max(1, fh * fitScale)
+		let picX = (rw - picW) * 0.5
+		let picY = (rh - picH) * 0.5
+
+		let u = (contentPt.x - picX) / picW
+		let v = (contentPt.y - picY) / picH
+
+		let effectiveZoom = max(1.2, zoom * scrollView.zoomScale)
+		let spanContentW = lensSize.width / effectiveZoom
+		let spanContentH = lensSize.height / effectiveZoom
+		let uvW = spanContentW / picW
+		let uvH = spanContentH / picH
+		return CGRect(x: u - uvW * 0.5, y: v - uvH * 0.5, width: uvW, height: uvH)
+	}
+
+	func magnifierHover(atViewPoint viewPt: CGPoint) {
+		guard contentView != nil else { return }
+		let contentPt = clampToContent(contentView.convert(viewPt, from: view))
+		cursorContentPos = contentPt
+		if !CParsec.mouseInfo.mousePositionRelative {
+			CParsec.sendMousePosition(Int32(contentPt.x), Int32(contentPt.y))
+		}
+		positionCursorOverlay()
+	}
+
+	func magnifierClick(atViewPoint viewPt: CGPoint, rightClick: Bool) {
+		guard contentView != nil else { return }
+		let contentPt = clampToContent(contentView.convert(viewPt, from: view))
+		cursorContentPos = contentPt
+		CParsec.sendMousePosition(Int32(contentPt.x), Int32(contentPt.y))
+		positionCursorOverlay()
+		let btn = ParsecMouseButton(rawValue: rightClick ? 3 : 1)
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
+			CParsec.sendMouseClickMessage(btn, true)
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.036) {
+				CParsec.sendMouseClickMessage(btn, false)
+			}
+		}
 	}
 
 	func applySmartZoom(_ targetScale: CGFloat) {
@@ -1529,29 +1661,47 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 	}
 
 	func insertText(_ text: String) {
-		SmartTextDispatcher.sendText(text)
+		let hasShortcut = hasActiveShortcutModifier()
+		SmartTextDispatcher.sendText(text, hasShortcutModifier: hasShortcut)
+		if hasShortcut {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.065) { [weak self] in
+				self?.clearToolbarModifiers(sendToHost: true)
+			}
+		}
 	}
 
 	func deleteBackward() {
-		CParsec.sendVirtualKeyboardInput(text: "BACKSPACE")
+		SmartTextDispatcher.sendBackspace()
 	}
 
-    // copied from moonlight https://github.com/moonlight-stream/moonlight-ios/blob/022352c1667788d8626b659d984a290aa5c25e17/Limelight/Input/StreamView.m#L393
-	override var inputAccessoryView: UIView? {
+	private func hasActiveShortcutModifier() -> Bool {
+		guard let bar = keyboardAccessoriesView else { return false }
+		for b in toolbarButtons(in: bar) where b.isOn {
+			if b.keyText == "CONTROL" || b.keyText == "LALT" || b.keyText == "LGUI" {
+				return true
+			}
+		}
+		return false
+	}
 
+	override var inputAccessoryView: UIView? {
 		if let keyboardAccessoriesView {
+			refreshKeyboardModeButtonStyle()
 			return keyboardAccessoriesView
 		}
-        // Refactored to UIView with autoresizing mask for better landscape support
-        // Using frame-based layout for the container to avoid constraint conflicts with keyboard
+		let accent = SettingsHandler.appAccent.uiColor
 		let containerView = AccessoryContainerView(frame: CGRect(x: 0, y: 0, width: self.view.bounds.width, height: 94))
-        containerView.autoresizingMask = [.flexibleWidth]
-        containerView.backgroundColor = .clear
+		containerView.autoresizingMask = [.flexibleWidth]
+		containerView.backgroundColor = .clear
 
-		// Use a simple UIView instead of UIToolbar to avoid constraint conflicts
 		let toolbarBackground = UIView(frame: CGRect(x: 0, y: 50, width: containerView.bounds.width, height: 44))
 		toolbarBackground.autoresizingMask = [.flexibleWidth, .flexibleTopMargin]
-		toolbarBackground.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
+		toolbarBackground.backgroundColor = UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 0.96)
+
+		let topLine = UIView(frame: CGRect(x: 0, y: 0, width: toolbarBackground.bounds.width, height: 0.6))
+		topLine.autoresizingMask = [.flexibleWidth]
+		topLine.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+		toolbarBackground.addSubview(topLine)
 
 		let scrollView = UIScrollView(frame: CGRect(x: 8, y: 0, width: toolbarBackground.bounds.width - 80, height: 44))
 		scrollView.autoresizingMask = [.flexibleWidth]
@@ -1561,33 +1711,62 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		buttonStackView.axis = .horizontal
 		buttonStackView.distribution = .equalSpacing
 		buttonStackView.alignment = .center
-		buttonStackView.spacing = 8
+		buttonStackView.spacing = 6
 		buttonStackView.translatesAutoresizingMaskIntoConstraints = false
 
+		// 1. Live UNI / HID Keyboard Mode pill
+		let modeBtn = UIButton(type: .system)
+		modeBtn.titleLabel?.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+		modeBtn.layer.cornerRadius = 8
+		modeBtn.layer.borderWidth = 1
+		modeBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 9, bottom: 6, right: 9)
+		modeBtn.addTarget(self, action: #selector(toggleKeyboardModeTapped), for: .touchUpInside)
+		keyModeButton = modeBtn
+
+		// 2. Draft & Voice Dictation Bar button
+		let dictateBtn = UIButton(type: .system)
+		dictateBtn.setTitle("🎤 ✎", for: .normal)
+		dictateBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+		dictateBtn.setTitleColor(.white, for: .normal)
+		dictateBtn.backgroundColor = accent.withAlphaComponent(0.28)
+		dictateBtn.layer.cornerRadius = 8
+		dictateBtn.layer.borderWidth = 0.8
+		dictateBtn.layer.borderColor = accent.withAlphaComponent(0.6).cgColor
+		dictateBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+		dictateBtn.addTarget(self, action: #selector(dictateTapped), for: .touchUpInside)
+
+		// 3. PC Language Switcher button
 		let langSwitchBtn = UIButton(type: .system)
-		langSwitchBtn.setTitle("🌐 RU/EN", for: .normal)
-		langSwitchBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-		langSwitchBtn.setTitleColor(.label, for: .normal)
-		langSwitchBtn.backgroundColor = UIColor.secondarySystemFill
-		langSwitchBtn.layer.cornerRadius = 6
+		langSwitchBtn.setTitle("🌐", for: .normal)
+		langSwitchBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+		langSwitchBtn.setTitleColor(.white, for: .normal)
+		langSwitchBtn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+		langSwitchBtn.layer.cornerRadius = 8
 		langSwitchBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
 		langSwitchBtn.addTarget(self, action: #selector(switchHostLanguageTapped), for: .touchUpInside)
 
-		let dictateBtn = UIButton(type: .system)
-		dictateBtn.setTitle("🎤", for: .normal)
-		dictateBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
-		dictateBtn.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.22)
-		dictateBtn.layer.cornerRadius = 6
-		dictateBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
-		dictateBtn.addTarget(self, action: #selector(dictateTapped), for: .touchUpInside)
+		// 4. 1-Tap Paste iPhone Clipboard button
+		let pasteBtn = UIButton(type: .system)
+		pasteBtn.setTitle("📋", for: .normal)
+		pasteBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+		pasteBtn.setTitleColor(.white, for: .normal)
+		pasteBtn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+		pasteBtn.layer.cornerRadius = 8
+		pasteBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+		pasteBtn.addTarget(self, action: #selector(pasteClipboardTapped), for: .touchUpInside)
+		keyPasteButton = pasteBtn
 
+		let controlBarButton = createKeyboardButton(displayText: "Ctrl", keyText: "CONTROL", isToggleable: true)
 		let shiftBarButton = createKeyboardButton(displayText: "⇧", keyText: "SHIFT", isToggleable: true)
-		let windowsBarButton = createKeyboardButton(displayText: "⌘", keyText: "LGUI", isToggleable: true)
-		let tabBarButton = createKeyboardButton(displayText: "⇥", keyText: "TAB", isToggleable: false)
-		let escapeBarButton = createKeyboardButton(displayText: "esc", keyText: "UIKeyInputEscape", isToggleable: false)
-		let controlBarButton = createKeyboardButton(displayText: "⌃", keyText: "CONTROL", isToggleable: true)
-		let altBarButton = createKeyboardButton(displayText: "⌥", keyText: "LALT", isToggleable: true)
+		let altBarButton = createKeyboardButton(displayText: "Alt", keyText: "LALT", isToggleable: true)
+		let windowsBarButton = createKeyboardButton(displayText: "Win", keyText: "LGUI", isToggleable: true)
+		let escapeBarButton = createKeyboardButton(displayText: "Esc", keyText: "UIKeyInputEscape", isToggleable: false)
+		let tabBarButton = createKeyboardButton(displayText: "Tab", keyText: "TAB", isToggleable: false)
 		let deleteBarButton = createKeyboardButton(displayText: "Del", keyText: "DELETE", isToggleable: false)
+		let leftButton = createKeyboardButton(displayText: "←", keyText: "LEFT", isToggleable: false)
+		let upButton = createKeyboardButton(displayText: "↑", keyText: "UP", isToggleable: false)
+		let downButton = createKeyboardButton(displayText: "↓", keyText: "DOWN", isToggleable: false)
+		let rightButton = createKeyboardButton(displayText: "→", keyText: "RIGHT", isToggleable: false)
 		let f1Button = createKeyboardButton(displayText: "F1", keyText: "F1", isToggleable: false)
 		let f2Button = createKeyboardButton(displayText: "F2", keyText: "F2", isToggleable: false)
 		let f3Button = createKeyboardButton(displayText: "F3", keyText: "F3", isToggleable: false)
@@ -1600,12 +1779,15 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		let f10Button = createKeyboardButton(displayText: "F10", keyText: "F10", isToggleable: false)
 		let f11Button = createKeyboardButton(displayText: "F11", keyText: "F11", isToggleable: false)
 		let f12Button = createKeyboardButton(displayText: "F12", keyText: "F12", isToggleable: false)
-		let upButton = createKeyboardButton(displayText: "↑", keyText: "UP", isToggleable: false)
-		let downButton = createKeyboardButton(displayText: "↓", keyText: "DOWN", isToggleable: false)
-		let leftButton = createKeyboardButton(displayText: "←", keyText: "LEFT", isToggleable: false)
-		let rightButton = createKeyboardButton(displayText: "→", keyText: "RIGHT", isToggleable: false)
 
-		let buttons: [UIView] = [langSwitchBtn, dictateBtn, tabBarButton, shiftBarButton, controlBarButton, altBarButton, windowsBarButton, escapeBarButton, f1Button, f2Button, f3Button, f4Button, f5Button, f6Button, f7Button, f8Button, f9Button, f10Button, f11Button, f12Button, deleteBarButton, upButton, downButton, leftButton, rightButton]
+		let buttons: [UIView] = [
+			modeBtn, dictateBtn, langSwitchBtn, pasteBtn,
+			controlBarButton, shiftBarButton, altBarButton, windowsBarButton,
+			escapeBarButton, tabBarButton, deleteBarButton,
+			leftButton, upButton, downButton, rightButton,
+			f1Button, f2Button, f3Button, f4Button, f5Button, f6Button,
+			f7Button, f8Button, f9Button, f10Button, f11Button, f12Button
+		]
 
 		for button in buttons {
 			buttonStackView.addArrangedSubview(button)
@@ -1613,7 +1795,6 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 
 		scrollView.addSubview(buttonStackView)
 
-		// Set constraints for the stack view inside the scroll view
 		NSLayoutConstraint.activate([
 			buttonStackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
 			buttonStackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
@@ -1622,17 +1803,20 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 			buttonStackView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor)
 		])
 
-		// Done button with frame-based layout
 		let doneButton = UIButton(type: .system)
-		doneButton.frame = CGRect(x: toolbarBackground.bounds.width - 70, y: 0, width: 60, height: 44)
+		doneButton.frame = CGRect(x: toolbarBackground.bounds.width - 70, y: 5, width: 64, height: 34)
 		doneButton.autoresizingMask = [.flexibleLeftMargin]
-		doneButton.setTitle("Done", for: .normal)
+		doneButton.setTitle(L("kbd.toolbar.done"), for: .normal)
+		doneButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+		doneButton.setTitleColor(.black, for: .normal)
+		doneButton.backgroundColor = accent
+		doneButton.layer.cornerRadius = 8
 		doneButton.addTarget(self, action: #selector(doneTapped), for: .touchUpInside)
 
 		let handle = UIImageView(image: UIImage(systemName: "arrow.up.and.down"))
 		handle.frame = CGRect(x: 4, y: 0, width: 40, height: 44)
 		handle.contentMode = .center
-		handle.tintColor = .label
+		handle.tintColor = .white
 		handle.isUserInteractionEnabled = true
 		handle.isHidden = true
 		handle.isAccessibilityElement = true
@@ -1653,32 +1837,62 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		containerView.addSubview(toolbarBackground)
 
 		keyboardAccessoriesView = containerView
+		refreshKeyboardModeButtonStyle()
 		return containerView
 	}
 
 	func createKeyboardButton(displayText: String, keyText: String, isToggleable: Bool) -> UIButton {
 		let button = KeyboardButton(keyText: keyText, isToggleable: isToggleable)
-
-		// Set the image and button properties
 		button.setTitle(displayText, for: .normal)
-		button.titleLabel?.font = .systemFont(ofSize: 10)
-		button.frame = CGRect(x: 0, y: 0, width: 36, height: 36)
-		button.titleLabel?.frame = CGRect(x: 0, y: 0, width: 30, height: 30)
-		if let label = button.titleLabel {
-			label.textAlignment = .center
-		}
-		button.backgroundColor = .black
-		button.layer.cornerRadius = 3.0
-
-		button.titleLabel?.contentMode = .scaleAspectFit
-
-		// Set target and action for button
+		button.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+		button.setTitleColor(.white, for: .normal)
+		button.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+		button.layer.cornerRadius = 8.0
+		button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
 		button.addTarget(self, action: #selector(toolbarButtonClicked(_:)), for: .touchUpInside)
-
 		return button
 	}
 
+	private func refreshKeyboardModeButtonStyle() {
+		guard let btn = keyModeButton else { return }
+		let accent = SettingsHandler.appAccent.uiColor
+		let isHid = SettingsHandler.keyboardInputMode == .hidScancodes
+		btn.setTitle(isHid ? "HID" : "UNI", for: .normal)
+		if isHid {
+			btn.setTitleColor(.black, for: .normal)
+			btn.backgroundColor = UIColor.systemOrange
+			btn.layer.borderColor = UIColor.systemOrange.cgColor
+		} else {
+			btn.setTitleColor(.black, for: .normal)
+			btn.backgroundColor = accent
+			btn.layer.borderColor = accent.cgColor
+		}
+	}
+
+	@objc private func toggleKeyboardModeTapped() {
+		if SettingsHandler.keyboardInputMode == .hidScancodes {
+			SettingsHandler.keyboardInputMode = .smartUnicode
+		} else {
+			SettingsHandler.keyboardInputMode = .hidScancodes
+		}
+		refreshKeyboardModeButtonStyle()
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
+	}
+
+	@objc private func pasteClipboardTapped() {
+		if SmartTextDispatcher.pastePhoneClipboard() {
+			UIImpactFeedbackGenerator(style: .light).impactOccurred()
+			if let btn = keyPasteButton {
+				btn.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.75)
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+					btn.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+				}
+			}
+		}
+	}
+
 	@objc private func inputWasReleased() {
+		SmartTextDispatcher.reset()
 		flushAllTouches()
 		clearToolbarModifiers(sendToHost: false)
 	}
@@ -1687,7 +1901,8 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		guard let bar = keyboardAccessoriesView else { return }
 		for button in toolbarButtons(in: bar) where button.isOn {
 			button.isOn = false
-			button.backgroundColor = .black
+			button.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+			button.setTitleColor(.white, for: .normal)
 			if sendToHost {
 				CParsec.sendVirtualKeyboardInput(text: button.keyText, isOn: false)
 			}
@@ -1702,13 +1917,16 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 	@objc func toolbarButtonClicked(_ sender: KeyboardButton) {
 		let isToggleable = sender.isToggleable
 		var isOn = sender.isOn
+		let accent = SettingsHandler.appAccent.uiColor
 
 		if isToggleable {
 			isOn.toggle()
 			if isOn {
-				sender.backgroundColor = .lightGray
+				sender.backgroundColor = accent
+				sender.setTitleColor(.black, for: .normal)
 			} else {
-				sender.backgroundColor = .black
+				sender.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+				sender.setTitleColor(.white, for: .normal)
 			}
 		}
 
@@ -1716,19 +1934,16 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 		let keyText = sender.keyText
 
 		if isToggleable {
-			if isOn {
-				CParsec.sendVirtualKeyboardInput(text: keyText, isOn: true)
-			} else {
-				CParsec.sendVirtualKeyboardInput(text: keyText, isOn: false)
-			}
+			CParsec.sendVirtualKeyboardInput(text: keyText, isOn: isOn)
 		} else {
 			CParsec.sendVirtualKeyboardInput(text: keyText)
 		}
-
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 	}
 
 	@objc func switchHostLanguageTapped() {
 		SettingsHandler.hostLayoutShortcut.sendToHost()
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
 	}
 
 	@objc func dictateTapped() {
@@ -1737,26 +1952,24 @@ extension ParsecViewController: UIKeyInput, UITextInputTraits {
 	}
 
 	@objc func doneTapped() {
-		// Resign first responder to dismiss the keyboard
 		resignFirstResponder()
 	}
 
 	// CRITICAL: This is the robust way to show the keyboard.
-    // 1. Dispatch async to ensure view is attached to window.
-    // 2. call reloadInputViews() to ensure updated accessory view (especially for rotation).
-    // 3. call becomeFirstResponder().
-    // 4. Do NOT simplify this to a synchronous call, or it will fail in some race conditions.
 	func setKeyboardVisible(_ visible: Bool) {
+		if visible && SettingsHandler.keyboardInputMode == .draftBar {
+			keyboardVisible = false
+			resignFirstResponder()
+			onRequestDictationBar?()
+			return
+		}
 		keyboardVisible = visible
 		if visible {
-            DispatchQueue.main.async {
-                self.reloadInputViews()
-                let success = self.becomeFirstResponder()
-                if !success {
-                   // Fallback: try again? or just log (can't log).
-                   // Maybe ensure user interaction is on on window?
-                }
-            }
+			keyboardAccessoriesView = nil // Rebuild with current theme accent & localized labels
+			DispatchQueue.main.async {
+				self.reloadInputViews()
+				_ = self.becomeFirstResponder()
+			}
 		} else {
 			resignFirstResponder()
 		}

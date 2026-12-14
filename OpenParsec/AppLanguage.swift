@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import ParsecSDK
 
 enum AppLanguage: String, CaseIterable, Hashable {
@@ -76,77 +77,239 @@ enum CyrillicInputMode: String, CaseIterable, Hashable {
 	}
 }
 
-// MARK: - Smart Text / Cyrillic / Voice Dictation Dispatcher
+// MARK: - Smart Serial Keyboard / Unicode / Voice Dictation Dispatcher (v7)
 
-enum SmartTextDispatcher {
-	/// Sends single ASCII characters via raw HID scancodes; sends Cyrillic & dictated multi-char phrases
-	/// cleanly via Parsec UTF-8 clipboard push + Ctrl+V (or Russian ЙЦУКЕН scancodes in scancode mode).
-	static func sendText(_ text: String, pressEnterAfter: Bool = false) {
+final class SmartTextDispatcher {
+	private enum Op {
+		case paste(String)
+		case hidKey(UInt32, Bool)
+		case rawVirtual(String)
+	}
+
+	private static let shared = SmartTextDispatcher()
+
+	private var batchBuffer: String = ""
+	private var batchWorkItem: DispatchWorkItem?
+	private var queue: [Op] = []
+	private var isRunning: Bool = false
+
+	private init() {}
+
+	/// Sends text cleanly to the Windows host.
+	/// - In `.smartUnicode` (default): queues ALL printable RU/EN letters & punctuation through a serial
+	///   28ms-batched UTF-8 clipboard + Ctrl+V pipeline so characters never collide, drop, or mismatch Windows layout!
+	/// - When a shortcut modifier (Ctrl / Alt / Win) is held on the toolbar, bypasses clipboard and fires
+	///   the underlying USB HID keycode (mapping Russian ЙЦУКЕН letters to their Latin keycodes so Ctrl+с = Ctrl+C!).
+	/// - In `.hidScancodes`: fires sequential raw USB HID scancodes (for games / Windows Lock Screen / terminals).
+	static func sendText(_ text: String, pressEnterAfter: Bool = false, hasShortcutModifier: Bool = false) {
 		guard !text.isEmpty else { return }
+		DispatchQueue.main.async {
+			shared.enqueueText(text, pressEnterAfter: pressEnterAfter, hasShortcutModifier: hasShortcutModifier)
+		}
+	}
 
-		let isSingleASCII = (text.count == 1 && text.utf8.count == 1)
-		if isSingleASCII && !pressEnterAfter {
-			CParsec.sendVirtualKeyboardInput(text: text)
+	/// Sends Backspace serialized behind any buffered/queued typing so deletions never race ahead of text.
+	static func sendBackspace() {
+		DispatchQueue.main.async {
+			shared.enqueueBackspace()
+		}
+	}
+
+	/// Pastes the current iPhone/iPad clipboard string to the Windows host in one tap.
+	@discardableResult
+	static func pastePhoneClipboard() -> Bool {
+		guard let text = UIPasteboard.general.string, !text.isEmpty else { return false }
+		DispatchQueue.main.async {
+			shared.flushBatchNow()
+			shared.queue.append(.paste(text))
+			shared.pumpIfNeeded()
+		}
+		return true
+	}
+
+	/// Clears pending buffers on disconnect or input release.
+	static func reset() {
+		DispatchQueue.main.async {
+			shared.batchWorkItem?.cancel()
+			shared.batchWorkItem = nil
+			shared.batchBuffer = ""
+			shared.queue.removeAll()
+			shared.isRunning = false
+		}
+	}
+
+	private func enqueueBackspace() {
+		if !batchBuffer.isEmpty {
+			batchBuffer.removeLast()
+			if batchBuffer.isEmpty {
+				batchWorkItem?.cancel()
+				batchWorkItem = nil
+			}
+			return
+		}
+		if !isRunning && queue.isEmpty {
+			CParsec.sendVirtualKeyboardInput(text: "BACKSPACE")
+			return
+		}
+		queue.append(.hidKey(42, false)) // USB HID Backspace
+		pumpIfNeeded()
+	}
+
+	private func enqueueText(_ text: String, pressEnterAfter: Bool, hasShortcutModifier: Bool) {
+		// 1. Shortcut modifier active (Ctrl / Alt / Win) -> always fire raw HID keycode (map RU -> EN key)
+		if hasShortcutModifier && text.count == 1, let ch = text.first {
+			flushBatchNow()
+			if let (code, _) = Self.russianScancode(for: ch) {
+				queue.append(.hidKey(code, false))
+			} else {
+				queue.append(.rawVirtual(String(ch).lowercased()))
+			}
+			pumpIfNeeded()
 			return
 		}
 
-		if SettingsHandler.cyrillicInputMode == .scancode && !pressEnterAfter {
-			sendViaScancodes(text)
+		// 2. Single Enter / Newline or Tab -> flush buffered chars first, then press HID key in exact order
+		if !pressEnterAfter && (text == "\n" || text == "\r") {
+			flushBatchNow()
+			if !isRunning && queue.isEmpty {
+				CParsec.sendKeyboardMessage(keyCode: 40, pressed: true)
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.022) {
+					CParsec.sendKeyboardMessage(keyCode: 40, pressed: false)
+				}
+			} else {
+				queue.append(.hidKey(40, false))
+				pumpIfNeeded()
+			}
 			return
 		}
 
-		// Hybrid / Smart UTF-8 Paste via Parsec native clipboard channel (User Data ID 7)
-		let data = Data(text.utf8)
-		CParsec.sendUserData(type: .clipboard, message: data)
+		if !pressEnterAfter && text == "\t" {
+			flushBatchNow()
+			queue.append(.hidKey(43, false))
+			pumpIfNeeded()
+			return
+		}
 
-		// Wait briefly for host clipboard update, then send Ctrl+V
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
-			CParsec.sendKeyboardMessage(keyCode: 224, pressed: true) // LCTRL
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
-				CParsec.sendKeyboardMessage(keyCode: 25, pressed: true) // V
-				DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
-					CParsec.sendKeyboardMessage(keyCode: 25, pressed: false)
-					CParsec.sendKeyboardMessage(keyCode: 224, pressed: false)
-					if pressEnterAfter {
-						DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-							CParsec.sendKeyboardMessage(keyCode: 40, pressed: true)
-							DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
-								CParsec.sendKeyboardMessage(keyCode: 40, pressed: false)
-							}
+		// 3. Raw HID Scancodes mode (games / lock screen / legacy terminals)
+		let useScancodes = (SettingsHandler.keyboardInputMode == .hidScancodes) ||
+			(SettingsHandler.cyrillicInputMode == .scancode && SettingsHandler.keyboardInputMode != .smartUnicode)
+		if useScancodes && !pressEnterAfter {
+			flushBatchNow()
+			enqueueViaScancodes(text)
+			pumpIfNeeded()
+			return
+		}
+
+		// 4. Smart Unicode Mode (default & Draft Bar)
+		// Single Space when idle: send instant HID Space (identical in RU & EN layouts!)
+		if !pressEnterAfter && text == " " && batchBuffer.isEmpty && queue.isEmpty && !isRunning {
+			CParsec.sendKeyboardMessage(keyCode: 44, pressed: true)
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.020) {
+				CParsec.sendKeyboardMessage(keyCode: 44, pressed: false)
+			}
+			return
+		}
+
+		// Multi-char input (dictation, swipe typing, Draft Bar, paste) -> send immediately without coalesce delay
+		if text.count > 1 || pressEnterAfter {
+			flushBatchNow()
+			queue.append(.paste(text))
+			if pressEnterAfter {
+				queue.append(.hidKey(40, false))
+			}
+			pumpIfNeeded()
+			return
+		}
+
+		// Single printable char (RU/EN letter, digit, or punctuation): coalesce rapid taps within 28ms
+		batchBuffer.append(text)
+		batchWorkItem?.cancel()
+		let work = DispatchWorkItem { [weak self] in
+			self?.flushBatchNow()
+			self?.pumpIfNeeded()
+		}
+		batchWorkItem = work
+		let delay: TimeInterval = isRunning ? 0.035 : 0.026
+		DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+	}
+
+	private func flushBatchNow() {
+		batchWorkItem?.cancel()
+		batchWorkItem = nil
+		guard !batchBuffer.isEmpty else { return }
+		let chunk = batchBuffer
+		batchBuffer = ""
+		queue.append(.paste(chunk))
+	}
+
+	private func pumpIfNeeded() {
+		guard !isRunning else { return }
+		if queue.isEmpty {
+			flushBatchNow()
+		}
+		guard !queue.isEmpty else { return }
+		isRunning = true
+		let op = queue.removeFirst()
+
+		switch op {
+		case .paste(let text):
+			let data = Data(text.utf8)
+			CParsec.sendUserData(type: .clipboard, message: data)
+			// Allow Parsec host clipboard sync, then press Ctrl+V cleanly
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.042) {
+				CParsec.sendKeyboardMessage(keyCode: 224, pressed: true) // LCTRL
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.014) {
+					CParsec.sendKeyboardMessage(keyCode: 25, pressed: true) // V
+					DispatchQueue.main.asyncAfter(deadline: .now() + 0.022) {
+						CParsec.sendKeyboardMessage(keyCode: 25, pressed: false)
+						CParsec.sendKeyboardMessage(keyCode: 224, pressed: false)
+						DispatchQueue.main.asyncAfter(deadline: .now() + 0.020) {
+							self.finishOp()
 						}
 					}
 				}
 			}
+
+		case .hidKey(let code, let shift):
+			if shift { CParsec.sendKeyboardMessage(keyCode: 225, pressed: true) }
+			CParsec.sendKeyboardMessage(keyCode: code, pressed: true)
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.020) {
+				CParsec.sendKeyboardMessage(keyCode: code, pressed: false)
+				if shift { CParsec.sendKeyboardMessage(keyCode: 225, pressed: false) }
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
+					self.finishOp()
+				}
+			}
+
+		case .rawVirtual(let s):
+			CParsec.sendVirtualKeyboardInput(text: s)
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.030) {
+				self.finishOp()
+			}
 		}
 	}
 
-	private static func sendViaScancodes(_ text: String) {
-		var delay: Double = 0.0
+	private func finishOp() {
+		isRunning = false
+		if queue.isEmpty && !batchBuffer.isEmpty {
+			flushBatchNow()
+		}
+		pumpIfNeeded()
+	}
+
+	private func enqueueViaScancodes(_ text: String) {
 		for ch in text {
-			let s = String(ch)
-			if let (code, shift) = russianScancode(for: ch) {
-				let d = delay
-				DispatchQueue.main.asyncAfter(deadline: .now() + d) {
-					if shift { CParsec.sendKeyboardMessage(keyCode: 225, pressed: true) }
-					CParsec.sendKeyboardMessage(keyCode: code, pressed: true)
-					DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) {
-						CParsec.sendKeyboardMessage(keyCode: code, pressed: false)
-						if shift { CParsec.sendKeyboardMessage(keyCode: 225, pressed: false) }
-					}
-				}
-				delay += 0.032
+			if let (code, shift) = Self.russianScancode(for: ch) {
+				queue.append(.hidKey(code, shift))
 			} else {
-				let d = delay
-				DispatchQueue.main.asyncAfter(deadline: .now() + d) {
-					CParsec.sendVirtualKeyboardInput(text: s)
-				}
-				delay += 0.032
+				queue.append(.rawVirtual(String(ch)))
 			}
 		}
 	}
 
 	// Standard Windows Russian ЙЦУКЕН -> USB HID scancode mapping
-	private static func russianScancode(for ch: Character) -> (UInt32, Bool)? {
+	static func russianScancode(for ch: Character) -> (UInt32, Bool)? {
+		if ch == "№" { return (32, true) } // Shift+3 on RU layout
 		let lower = Character(String(ch).lowercased())
 		let isUpper = String(ch) != String(lower)
 		switch lower {
@@ -351,7 +514,92 @@ private enum AppStrings {
 		"toast.hudHidden": "HUD hidden • Shake phone or swipe top edge for menu",
 		"toast.hudShown": "Controls shown • Shake again to hide",
 		"toast.gpActive": "Gamepad active • Shake phone or swipe top edge for menu",
-		"toast.gyroRecentered": "Gyro center calibrated"
+		"toast.gyroRecentered": "Gyro center calibrated",
+		// v7 Themes, HUD, Gestures, Keyboard, Magnifier, Connection Booster, Full Localization
+		"theme.system": "System",
+		"theme.dark": "Dark",
+		"theme.light": "Light",
+		"hud.left": "Left",
+		"hud.right": "Right",
+		"gest.keyboard": "Toggle Keyboard",
+		"gest.zoom": "Quick Zoom",
+		"gest.magnifier": "Magnifier Lens",
+		"gest.workMode": "Work Mode",
+		"gest.gamepad": "Virtual Gamepad",
+		"gest.hideHud": "Hide / Show HUD",
+		"gest.dictation": "Voice / Text Input",
+		"gest.none": "Disabled",
+		"kbd.mode.unicode": "Smart Unicode (RU/EN Fix)",
+		"kbd.mode.hid": "Raw HID (Games / Lock)",
+		"kbd.mode.draft": "Draft & Voice Bar",
+		"kbd.toolbar.done": "Done",
+		"kbd.toolbar.pasted": "Pasted from iPhone",
+		"net.antiLagDown": "Anti-Lag: Bitrate",
+		"net.antiLagUp": "Restored Bitrate",
+		"net.autoProfiles": "Auto Wi-Fi / 4G-5G Profiles",
+		"net.wifiBitrate": "Wi-Fi Bitrate",
+		"net.cellBitrate": "4G/5G Bitrate",
+		"net.wifiFps": "Wi-Fi Target FPS",
+		"net.cellFps": "4G/5G Target FPS",
+		"net.cellH265": "Force H.265 on 4G/5G",
+		"net.antiLag": "Anti-Lag Adaptive Bitrate",
+		"net.fastTimeout": "Fast Connect Timeout",
+		"net.maxReconnect": "Auto Reconnect Retries",
+		"zoom.doubleTwoFinger": "2-Finger Double-Tap Zoom",
+		"zoom.quickLevel": "Quick Zoom Level",
+		"zoom.magLevel": "Magnifier Lens Zoom",
+		"zoom.magSize": "Magnifier Lens Size",
+		"zoom.magHint": "Drag lens • Tap LMB/RMB to click",
+		"settings.cat.appearance": "Appearance & Theme",
+		"settings.theme": "App Theme",
+		"settings.accent": "Accent Color",
+		"settings.cat.hud": "Stream HUD & Stats",
+		"settings.hudSide": "HUD Buttons Side",
+		"settings.hudSize": "HUD Button Size",
+		"settings.hudOpacity": "HUD Opacity",
+		"settings.showHudGamepad": "Show Gamepad Button",
+		"settings.showHudWork": "Show Work Mode Button",
+		"settings.showHudZoom": "Show Zoom / Magnifier Button",
+		"settings.hideAllStats": "Hide All Stream Stats",
+		"settings.cat.zoom": "Quick Zoom & Magnifier",
+		"settings.threeFingerAction": "3-Finger Tap Action",
+		"settings.cat.network": "Connection Booster",
+		"settings.kbdMode": "Keyboard Input Mode",
+		"settings.cursor.touchpad": "Touchpad",
+		"settings.cursor.direct": "Direct Touch",
+		"settings.rc.first": "First Finger",
+		"settings.rc.middle": "Midpoint",
+		"settings.rc.second": "Second Finger",
+		"settings.edge.off": "Off",
+		"settings.edge.left": "Left Edge",
+		"settings.edge.right": "Right Edge",
+		"settings.auto": "Auto",
+		"settings.deviceMax": "Max (ProMotion)",
+		"settings.hostDefault": "Host Default",
+		"settings.autoConnect": "Auto-Connect on Launch",
+		"settings.cat.account": "Account",
+		"settings.signOut": "Sign Out",
+		"settings.cat.about": "About",
+		"settings.version": "Version",
+		"menu.stats": "Stream Stats",
+		"menu.statsOn": "ON",
+		"menu.statsHidden": "Hidden",
+		"menu.magnifier": "Magnifier Lens",
+		"menu.reconnect": "Quick Reconnect",
+		"menu.quickZoom": "Quick Zoom",
+		"dictate.paste": "Paste",
+		"dictate.pin": "Keep Open",
+		"main.hosts": "Computers",
+		"main.refresh": "Refresh",
+		"main.connect": "Connect",
+		"main.connecting": "Connecting...",
+		"main.cancel": "Cancel",
+		"main.retry": "Retry",
+		"main.noHosts": "No computers available",
+		"main.noHostsHint": "Make sure Parsec is running on your PC and signed in to the same account.",
+		"main.settings": "Settings",
+		"main.signOut": "Log Out",
+		"main.attempt": "Attempt"
 	]
 
 	static let ru: [String: String] = [
@@ -507,6 +755,91 @@ private enum AppStrings {
 		"toast.hudHidden": "Кнопки скрыты • Встряхни iPhone или свайп сверху",
 		"toast.hudShown": "Кнопки показаны • Встряхни снова, чтобы скрыть",
 		"toast.gpActive": "Геймпад активен • Встряхни iPhone или свайп сверху для меню",
-		"toast.gyroRecentered": "Центр гироскопа откалиброван"
+		"toast.gyroRecentered": "Центр гироскопа откалиброван",
+		// v7 Themes, HUD, Gestures, Keyboard, Magnifier, Connection Booster, Full Localization
+		"theme.system": "Системная",
+		"theme.dark": "Тёмная",
+		"theme.light": "Светлая",
+		"hud.left": "Слева",
+		"hud.right": "Справа",
+		"gest.keyboard": "Клавиатура",
+		"gest.zoom": "Быстрый зум",
+		"gest.magnifier": "Лупа (Magnifier)",
+		"gest.workMode": "Рабочий режим",
+		"gest.gamepad": "Виртуальный геймпад",
+		"gest.hideHud": "Скрыть / Показать HUD",
+		"gest.dictation": "Голос / Строка ввода",
+		"gest.none": "Выключено",
+		"kbd.mode.unicode": "Умный Unicode (фикс RU/EN)",
+		"kbd.mode.hid": "Прямой HID (игры / пароль)",
+		"kbd.mode.draft": "Строка ввода и голос",
+		"kbd.toolbar.done": "Готово",
+		"kbd.toolbar.pasted": "Вставлено с iPhone",
+		"net.antiLagDown": "Анти-лаг: битрейт",
+		"net.antiLagUp": "Битрейт восстановлен",
+		"net.autoProfiles": "Авто-профили Wi-Fi / 4G-5G",
+		"net.wifiBitrate": "Битрейт Wi-Fi",
+		"net.cellBitrate": "Битрейт 4G/5G",
+		"net.wifiFps": "FPS на Wi-Fi",
+		"net.cellFps": "FPS на 4G/5G",
+		"net.cellH265": "Всегда H.265 на 4G/5G",
+		"net.antiLag": "Анти-лаг (адаптивный битрейт)",
+		"net.fastTimeout": "Таймаут быстрого коннекта",
+		"net.maxReconnect": "Попыток авто-переподключения",
+		"zoom.doubleTwoFinger": "Двойной тап 2 пальцами (зум)",
+		"zoom.quickLevel": "Уровень быстрого зума",
+		"zoom.magLevel": "Приближение лупы",
+		"zoom.magSize": "Размер лупы",
+		"zoom.magHint": "Тяни лупу • ЛКМ/ПКМ — клик в центр",
+		"settings.cat.appearance": "Оформление и тема",
+		"settings.theme": "Тема приложения",
+		"settings.accent": "Акцентный цвет",
+		"settings.cat.hud": "Кнопки HUD и статистика",
+		"settings.hudSide": "Сторона кнопок HUD",
+		"settings.hudSize": "Размер кнопок HUD",
+		"settings.hudOpacity": "Прозрачность HUD",
+		"settings.showHudGamepad": "Кнопка геймпада",
+		"settings.showHudWork": "Кнопка рабочего режима",
+		"settings.showHudZoom": "Кнопка зума и лупы",
+		"settings.hideAllStats": "Скрыть всю статистику",
+		"settings.cat.zoom": "Быстрый зум и лупа",
+		"settings.threeFingerAction": "Тап 3 пальцами",
+		"settings.cat.network": "Ускоритель соединения",
+		"settings.kbdMode": "Режим клавиатуры",
+		"settings.cursor.touchpad": "Тачпад",
+		"settings.cursor.direct": "Прямое касание",
+		"settings.rc.first": "Первый палец",
+		"settings.rc.middle": "Середина",
+		"settings.rc.second": "Второй палец",
+		"settings.edge.off": "Выкл",
+		"settings.edge.left": "Левый край",
+		"settings.edge.right": "Правый край",
+		"settings.auto": "Авто",
+		"settings.deviceMax": "Макс (ProMotion)",
+		"settings.hostDefault": "Как на ПК",
+		"settings.autoConnect": "Автоподключение при запуске",
+		"settings.cat.account": "Аккаунт",
+		"settings.signOut": "Выйти из аккаунта",
+		"settings.cat.about": "О приложении",
+		"settings.version": "Версия",
+		"menu.stats": "Статистика",
+		"menu.statsOn": "ВКЛ",
+		"menu.statsHidden": "Скрыта",
+		"menu.magnifier": "Лупа (приближение)",
+		"menu.reconnect": "Быстрый реконнект",
+		"menu.quickZoom": "Быстрый зум",
+		"dictate.paste": "Вставить",
+		"dictate.pin": "Не закрывать",
+		"main.hosts": "Компьютеры",
+		"main.refresh": "Обновить",
+		"main.connect": "Подключиться",
+		"main.connecting": "Подключение...",
+		"main.cancel": "Отмена",
+		"main.retry": "Повторить",
+		"main.noHosts": "Нет доступных компьютеров",
+		"main.noHostsHint": "Убедись, что Parsec запущен на ПК и выполнен вход в тот же аккаунт.",
+		"main.settings": "Настройки",
+		"main.signOut": "Выйти",
+		"main.attempt": "Попытка"
 	]
 }

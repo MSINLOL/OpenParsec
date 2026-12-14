@@ -20,6 +20,7 @@ struct ParsecStatusBar: View {
 	@State var wasDisconnected: Bool = true
 	@State var liveSince: CFTimeInterval?
 	@State var seenInterfaceChanges = NetworkWatcher.shared.interfaceChanges
+	@ObservedObject var settingsStore = SettingsStore.shared
 	let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 	let onSilentDisconnect: () -> Void
 
@@ -41,9 +42,15 @@ struct ParsecStatusBar: View {
 		return max(10, left + 4)
 	}
 
+	private var hudTrailingInset: CGFloat {
+		let right = (UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)?
+			.windows.first(where: { $0.isKeyWindow })?.safeAreaInsets.right ?? 0
+		return max(10, right + 4)
+	}
+
 	var body: some View {
-		// Overlay elements
-		if showMenu || SettingsHandler.alwaysShowStatus {
+		// Overlay elements (completely suppressed when user toggles Hide All Stats)
+		if !settingsStore.hideAllStats && (showMenu || settingsStore.alwaysShowStatus) {
 			VStack {
 				Text(metricInfo)
 					.frame(minWidth: 200, maxWidth: .infinity, maxHeight: 20)
@@ -57,8 +64,8 @@ struct ParsecStatusBar: View {
 						.font(.system(size: 10))
 				}
 			}
-			.background(Rectangle().fill(Color("BackgroundPrompt").opacity(0.75)))
-			.foregroundColor(Color("Foreground"))
+			.background(Rectangle().fill(settingsStore.appTheme.promptBackground.opacity(0.78)))
+			.foregroundColor(settingsStore.appTheme.foreground)
 			.frame(maxHeight: .infinity, alignment: .top)
 			.zIndex(1)
 			.edgesIgnoringSafeArea(.all)
@@ -218,13 +225,14 @@ struct ParsecStatusBar: View {
 
 			if SettingsHandler.autoReconnect, !status.isPermanentFailure || (status == CONNECT_WRN_APPROVAL && setupFailure != nil), let peerId = ParsecBackgroundManager.shared.lastPeerId {
 				let mgr = ParsecBackgroundManager.shared
-				if mgr.reconnectAttempts < 3 {
-					let gap: TimeInterval = mgr.reconnectAttempts == 0 ? 0 : mgr.reconnectAttempts == 1 ? 2 : 5
+				let maxRetries = max(1, SettingsHandler.maxAutoReconnectAttempts)
+				if mgr.reconnectAttempts < maxRetries {
+					let gap: TimeInterval = mgr.reconnectAttempts == 0 ? 0 : mgr.reconnectAttempts == 1 ? 1.5 : mgr.reconnectAttempts <= 3 ? 3.0 : 5.0
 					if Date().timeIntervalSince(mgr.reconnectStartTime) < gap {
 						return
 					}
 					mgr.reconnectAttempts += 1
-					appNote("[reconnect] attempt \(mgr.reconnectAttempts) after status \(status.rawValue)\(setupFailure.map { ", sdk setup failed: \($0)" } ?? "")")
+					appNote("[reconnect] attempt \(mgr.reconnectAttempts)/\(maxRetries) after status \(status.rawValue)\(setupFailure.map { ", sdk setup failed: \($0)" } ?? "")")
 					isReconnecting = true
 					parsecViewController?.resetKeyState()
 					CParsec.reconnect(peerId)
@@ -262,19 +270,29 @@ struct ParsecStatusBar: View {
 				if let vc = parsecViewController {
 					CParsec.setFrame(vc.view.bounds.width, vc.view.bounds.height, UIScreen.main.scale)
 				}
+				ConnectionOptimizer.shared.applyNetworkProfileIfNeeded(force: true)
 			}
 			if CParsec.runningRenderer != .metal || CACurrentMediaTime() - liveSince! > 6 {
 				pictureBack()
 			}
 		}
 
-		// Always publish live telemetry for Mini Gaming Stats Badge (even when big status bar is hidden)
-		StreamTelemetry.shared.networkMs = Double(pcs.`self`.metrics.0.networkLatency)
+		// Always publish live telemetry for Mini Gaming Stats Badge & Anti-Lag Adaptive Bitrate
+		let netMs = Double(pcs.`self`.metrics.0.networkLatency)
+		let curMbps = Double(pcs.`self`.metrics.0.bitrate)
+		StreamTelemetry.shared.networkMs = netMs
 		StreamTelemetry.shared.drawFps = Int(round(CParsec.drawRate))
-		StreamTelemetry.shared.bitrateMbps = Double(pcs.`self`.metrics.0.bitrate)
+		StreamTelemetry.shared.bitrateMbps = curMbps
 		StreamTelemetry.shared.isConnected = true
 
-		if showMenu || SettingsHandler.alwaysShowStatus {
+		ConnectionOptimizer.shared.ingestMetrics(
+			networkMs: netMs,
+			queuedFrames: pcs.`self`.metrics.0.queuedFrames,
+			currentBitrateMbps: curMbps,
+			networkFailure: pcs.networkFailure
+		)
+
+		if !SettingsHandler.hideAllStats && (showMenu || SettingsHandler.alwaysShowStatus) {
 			let str = String.fromBuffer(&pcs.decoder.0.name.0, length: 16).trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
 			metricInfo = "Decode \(String(format: "%.2f", pcs.`self`.metrics.0.decodeLatency))ms    Encode \(String(format: "%.2f", pcs.`self`.metrics.0.encodeLatency))ms    Network \(String(format: "%.2f", pcs.`self`.metrics.0.networkLatency))ms \(NetworkWatcher.shared.interfaceDescription.capitalized)\(deviceState)    Bitrate \(String(format: "%.2f", pcs.`self`.metrics.0.bitrate))Mbps    Queue \(pcs.`self`.metrics.0.queuedFrames)    Draw \(String(format: "%.0f", CParsec.drawRate))fps \(CParsec.rendererName)    \(DataManager.model.encoderFPS > 0 ? "Host \(DataManager.model.encoderFPS)fps    " : "")\(pcs.decoder.0.h265 ? "H265" : "H264") \(pcs.decoder.0.width)x\(pcs.decoder.0.height) \(pcs.decoder.0.color444 ? "4:4:4" : "4:2:0") \(str)"
 			renderInfo = SettingsHandler.showRenderStats && CParsec.runningRenderer == .metal ? CParsec.renderStats : ""
@@ -322,6 +340,7 @@ struct ParsecView: View {
 	@State var showKeyboard: Bool = false
 	@State var showQuickTune: Bool = false
 	@State var showDictationBar: Bool = false
+	@State var showMagnifier: Bool = false
 	@State var showGamepadOptionsSheet: Bool = false
 	@State var zoomEnabled: Bool = false
 	@Environment(\.verticalSizeClass) var verticalSizeClass
@@ -351,6 +370,11 @@ struct ParsecView: View {
 	@ObservedObject var settingsStore = SettingsStore.shared
 	@ObservedObject var gamepadStore = VirtualGamepadStore.shared
 	@ObservedObject var workStore = WorkModeStore.shared
+	@ObservedObject var optimizer = ConnectionOptimizer.shared
+
+	private var accent: Color { settingsStore.appAccent.color }
+	private var hudScale: CGFloat { CGFloat(settingsStore.hudButtonScale) }
+	private var hudAlpha: Double { settingsStore.hudOpacity }
 
     // Computed property for convenience refactoring
     var parsecViewController: ParsecViewController {
@@ -377,6 +401,12 @@ struct ParsecView: View {
 		let left = (UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)?
 			.windows.first(where: { $0.isKeyWindow })?.safeAreaInsets.left ?? 0
 		return max(10, left + 4)
+	}
+
+	private var hudTrailingInset: CGFloat {
+		let right = (UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)?
+			.windows.first(where: { $0.isKeyWindow })?.safeAreaInsets.right ?? 0
+		return max(10, right + 4)
 	}
 
 	var body: some View {
@@ -487,6 +517,28 @@ struct ParsecView: View {
 					.zIndex(6)
 			}
 
+			if showMagnifier && !gamepadStore.isEditing {
+				QuickMagnifierOverlay(controller: parsecViewController, isPresented: $showMagnifier)
+					.zIndex(6)
+			}
+
+			if let netNotice = optimizer.statusNotice {
+				VStack {
+					Text(netNotice)
+						.font(.system(size: 12, weight: .bold))
+						.foregroundColor(.white)
+						.padding(.horizontal, 12)
+						.padding(.vertical, 6)
+						.background(Color.black.opacity(0.8))
+						.overlay(Capsule().stroke(accent.opacity(0.65), lineWidth: 1))
+						.clipShape(Capsule())
+						.padding(.top, 14)
+					Spacer()
+				}
+				.allowsHitTesting(false)
+				.zIndex(7)
+			}
+
 			MiniGamingStatsBadge()
 				.zIndex(3)
 
@@ -532,123 +584,27 @@ struct ParsecView: View {
 				.zIndex(7)
 
 			if !gamepadStore.isEditing {
-			HStack(alignment: .top, spacing: 0) {
-				VStack(spacing: 6) {
-					if !hideOverlay {
-						HStack {
-							Button(action: {
-								if showMenu {
-									showMenu = false
-								} else {
-									showMenu = true
-									ParsecView.getHostUserData()
-								}
-							}) {
-								Image("IconTransparent")
-									.resizable()
-									.aspectRatio(contentMode: .fit)
-									.frame(width: 44, height: 44)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showMenu ? 0.78 : 0.9)))
-									.cornerRadius(10)
-									.opacity(showMenu ? 1 : 0.35)
-							}
-							.padding(.top, 10)
-							.padding(.leading, hudLeadingInset)
-							Spacer()
-						}
-					}
-					if !hideKeyboardButton {
-						HStack {
-							Button(action: toggleKeyboard) {
-								Image(systemName: "keyboard")
-									.resizable()
-									.aspectRatio(contentMode: .fit)
-									.frame(width: 28, height: 28)
-									.foregroundColor(Color("Foreground"))
-									.padding(8)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showKeyboard ? 0.78 : 0.55)))
-									.cornerRadius(10)
-							}
-							.padding(.leading, hudLeadingInset)
-							Spacer()
-						}
-					}
-					if !hideOverlay {
-						HStack {
-							Button(action: {
-								gamepadStore.isVisible.toggle()
-							}) {
-								Image(systemName: gamepadStore.isVisible ? "gamecontroller.fill" : "gamecontroller")
-									.resizable()
-									.aspectRatio(contentMode: .fit)
-									.frame(width: 28, height: 28)
-									.foregroundColor(gamepadStore.isVisible ? Color.green : Color("Foreground"))
-									.padding(8)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(gamepadStore.isVisible ? 0.78 : 0.45)))
-									.cornerRadius(10)
-							}
-							.padding(.leading, hudLeadingInset)
-							Spacer()
-						}
-					}
-					if !hideOverlay {
-						HStack {
-							Button(action: {
-								workStore.isActive.toggle()
-								if workStore.isActive {
-									showQuickTune = false
-									showMenu = false
-								}
-							}) {
-								Image(systemName: workStore.isActive ? "briefcase.fill" : "briefcase")
-									.resizable()
-									.aspectRatio(contentMode: .fit)
-									.frame(width: 24, height: 24)
-									.foregroundColor(workStore.isActive ? Color(red: 0.20, green: 0.78, blue: 1.0) : Color("Foreground"))
-									.padding(10)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(workStore.isActive ? 0.82 : 0.45)))
-									.cornerRadius(10)
-							}
-							.padding(.leading, hudLeadingInset)
-							Spacer()
-						}
-					}
-					if !hideOverlay && gamepadStore.isVisible {
-						HStack {
-							Button(action: {
-								showQuickTune.toggle()
-								showMenu = false
-							}) {
-								Image(systemName: "slider.horizontal.3")
-									.resizable()
-									.aspectRatio(contentMode: .fit)
-									.frame(width: 24, height: 24)
-									.foregroundColor(showQuickTune ? Color(red: 0.20, green: 0.78, blue: 1.0) : Color("Foreground"))
-									.padding(10)
-									.background(Rectangle().fill(Color("BackgroundPrompt").opacity(showQuickTune ? 0.85 : 0.45)))
-									.cornerRadius(10)
-							}
-							.padding(.leading, hudLeadingInset)
-							Spacer()
-						}
-					}
-					if showMenu && verticalSizeClass != .compact {
-						HStack {
+				HStack(alignment: .top, spacing: 0) {
+					if settingsStore.hudSide == .right {
+						Spacer()
+						if showMenu && verticalSizeClass == .compact {
 							menuPanel
-							Spacer()
+								.padding(.top, 8)
 						}
-						.layoutPriority(1)
 					}
-					Spacer()
+
+					hudColumn
+						.fixedSize(horizontal: showMenu && verticalSizeClass == .compact, vertical: false)
+
+					if settingsStore.hudSide == .left {
+						if showMenu && verticalSizeClass == .compact {
+							menuPanel
+								.padding(.top, 8)
+						}
+						Spacer()
+					}
 				}
-				.fixedSize(horizontal: showMenu && verticalSizeClass == .compact, vertical: false)
-				if showMenu && verticalSizeClass == .compact {
-					menuPanel
-						.padding(.top, 8)
-					Spacer()
-				}
-			}
-			.zIndex(2)
+				.zIndex(2)
 			}
 		}
 		.statusBarHidden(SettingsHandler.hideStatusBar)
@@ -714,137 +670,295 @@ struct ParsecView: View {
 
 	}
 
+	var hudColumn: some View {
+		let isRight = settingsStore.hudSide == .right
+		let sidePad = isRight ? hudTrailingInset : hudLeadingInset
+		let btnBox = 44.0 * hudScale
+		let iconLarge = 26.0 * hudScale
+		let iconMed = 23.0 * hudScale
+		let bgBase = settingsStore.appTheme.promptBackground
+		let fgBase = settingsStore.appTheme.foreground
+
+		return VStack(alignment: isRight ? .trailing : .leading, spacing: 6 * hudScale) {
+			if !hideOverlay {
+				Button(action: {
+					if showMenu {
+						showMenu = false
+					} else {
+						showMenu = true
+						ParsecView.getHostUserData()
+					}
+				}) {
+					Image("IconTransparent")
+						.resizable()
+						.aspectRatio(contentMode: .fit)
+						.frame(width: btnBox, height: btnBox)
+						.background(Rectangle().fill(bgBase.opacity(showMenu ? 0.85 : hudAlpha)))
+						.cornerRadius(10 * hudScale)
+						.opacity(showMenu ? 1.0 : max(0.30, hudAlpha * 0.72))
+				}
+				.padding(.top, 10)
+				.padding(isRight ? .trailing : .leading, sidePad)
+			}
+			if !hideKeyboardButton {
+				Button(action: toggleKeyboard) {
+					Image(systemName: "keyboard")
+						.resizable()
+						.aspectRatio(contentMode: .fit)
+						.frame(width: iconLarge, height: iconLarge)
+						.foregroundColor(showKeyboard ? accent : fgBase)
+						.frame(width: btnBox, height: btnBox)
+						.background(Rectangle().fill(bgBase.opacity(showKeyboard ? 0.85 : hudAlpha * 0.72)))
+						.cornerRadius(10 * hudScale)
+				}
+				.padding(isRight ? .trailing : .leading, sidePad)
+			}
+			if !hideOverlay && settingsStore.showHudGamepadBtn {
+				Button(action: {
+					gamepadStore.isVisible.toggle()
+				}) {
+					Image(systemName: gamepadStore.isVisible ? "gamecontroller.fill" : "gamecontroller")
+						.resizable()
+						.aspectRatio(contentMode: .fit)
+						.frame(width: iconLarge, height: iconLarge)
+						.foregroundColor(gamepadStore.isVisible ? Color.green : fgBase)
+						.frame(width: btnBox, height: btnBox)
+						.background(Rectangle().fill(bgBase.opacity(gamepadStore.isVisible ? 0.85 : hudAlpha * 0.65)))
+						.cornerRadius(10 * hudScale)
+				}
+				.padding(isRight ? .trailing : .leading, sidePad)
+			}
+			if !hideOverlay && settingsStore.showHudWorkModeBtn {
+				Button(action: {
+					workStore.isActive.toggle()
+					if workStore.isActive {
+						showQuickTune = false
+						showMenu = false
+					}
+				}) {
+					Image(systemName: workStore.isActive ? "briefcase.fill" : "briefcase")
+						.resizable()
+						.aspectRatio(contentMode: .fit)
+						.frame(width: iconMed, height: iconMed)
+						.foregroundColor(workStore.isActive ? accent : fgBase)
+						.frame(width: btnBox, height: btnBox)
+						.background(Rectangle().fill(bgBase.opacity(workStore.isActive ? 0.85 : hudAlpha * 0.65)))
+						.cornerRadius(10 * hudScale)
+				}
+				.padding(isRight ? .trailing : .leading, sidePad)
+			}
+			if !hideOverlay && settingsStore.showHudZoomBtn {
+				let zoomActive = showMagnifier || workStore.currentZoomScale > 1.05
+				Image(systemName: showMagnifier ? "magnifyingglass.circle.fill" : "plus.magnifyingglass")
+					.resizable()
+					.aspectRatio(contentMode: .fit)
+					.frame(width: iconMed, height: iconMed)
+					.foregroundColor(zoomActive ? accent : fgBase)
+					.frame(width: btnBox, height: btnBox)
+					.background(Rectangle().fill(bgBase.opacity(zoomActive ? 0.88 : hudAlpha * 0.65)))
+					.overlay(
+						RoundedRectangle(cornerRadius: 10 * hudScale)
+							.stroke(showMagnifier ? accent : Color.clear, lineWidth: 1.5)
+					)
+					.cornerRadius(10 * hudScale)
+					.contentShape(RoundedRectangle(cornerRadius: 10 * hudScale))
+					.onTapGesture {
+						parsecViewController.cycleSmartZoom()
+					}
+					.onLongPressGesture(minimumDuration: 0.35) {
+						showMagnifier.toggle()
+						showMenu = false
+						UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+					}
+					.padding(isRight ? .trailing : .leading, sidePad)
+			}
+			if !hideOverlay && gamepadStore.isVisible {
+				Button(action: {
+					showQuickTune.toggle()
+					showMenu = false
+				}) {
+					Image(systemName: "slider.horizontal.3")
+						.resizable()
+						.aspectRatio(contentMode: .fit)
+						.frame(width: iconMed, height: iconMed)
+						.foregroundColor(showQuickTune ? accent : fgBase)
+						.frame(width: btnBox, height: btnBox)
+						.background(Rectangle().fill(bgBase.opacity(showQuickTune ? 0.88 : hudAlpha * 0.65)))
+						.cornerRadius(10 * hudScale)
+				}
+				.padding(isRight ? .trailing : .leading, sidePad)
+			}
+			if showMenu && verticalSizeClass != .compact {
+				menuPanel
+					.layoutPriority(1)
+			}
+			Spacer()
+		}
+	}
+
 	var menuPanel: some View {
 		VStack(spacing: 3) {
 			ScrollView {
 				VStack(spacing: 3) {
-					Button(action: disableOverlay) {
-						Text(L("menu.hideButtons"))
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: toggleMute) {
-						Text("\(L("menu.sound")): \(muted ? "OFF" : "ON")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Menu {
-						ForEach(resolutions, id: \.self) { resolution in
-							Button(action: {
-								changeResolution(res: resolution)
-							}) {
-								if resolution.width == dataModel.resolutionX && resolution.height == dataModel.resolutionY {
-									Label(resolution.desc, systemImage: "checkmark")
-								} else {
-									Text(resolution.desc)
-								}
-							}
-						}
-					} label: {
-						Text(L("menu.resolution"))
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Menu {
-						Button(action: {
-							changeBitRate(bitrate: 0)
-						}) {
-							if settingsStore.bitrate == 0 {
-								Label("Host Default", systemImage: "checkmark")
-							} else {
-								Text("Host Default")
-							}
-						}
-						ForEach(bitrates, id: \.self) { bitrate in
-							Button(action: {
-								changeBitRate(bitrate: bitrate)
-							}) {
-								if bitrate == settingsStore.bitrate {
-									Label("\(bitrate) Mbps", systemImage: "checkmark")
-								} else {
-									Text("\(bitrate) Mbps")
-								}
-							}
-						}
-					} label: {
-						Text(L("menu.bitrate"))
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					if DataManager.model.displayConfigs.count > 1 {
-						Menu {
-							Button("Auto") {
-								changeDisplay(displayId: "none")
-							}
-							ForEach(DataManager.model.displayConfigs, id: \.self) { config in
-								Button("\(config.name) \(config.adapterName)") {
-									changeDisplay(displayId: config.id)
-								}
-							}
-						} label: {
-							Text("Switch Display")
+					Group {
+						Button(action: disableOverlay) {
+							Text(L("menu.hideButtons"))
 								.padding(8)
 								.frame(maxWidth: .infinity)
 								.multilineTextAlignment(.center)
 						}
+						Button(action: toggleMute) {
+							Text("\(L("menu.sound")): \(muted ? "OFF" : "ON")")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							settingsStore.hideAllStats.toggle()
+							UIImpactFeedbackGenerator(style: .light).impactOccurred()
+						}) {
+							Text("📊 \(L("menu.stats")): \(settingsStore.hideAllStats ? L("menu.statsHidden") : L("menu.statsOn"))")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							showMenu = false
+							showMagnifier.toggle()
+						}) {
+							Text("🔍 \(L("menu.magnifier")): \(showMagnifier ? "ON" : "OFF")")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Menu {
+							ForEach(resolutions, id: \.self) { resolution in
+								Button(action: {
+									changeResolution(res: resolution)
+								}) {
+									if resolution.width == dataModel.resolutionX && resolution.height == dataModel.resolutionY {
+										Label(resolution.desc, systemImage: "checkmark")
+									} else {
+										Text(resolution.desc)
+									}
+								}
+							}
+						} label: {
+							Text(L("menu.resolution"))
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Menu {
+							Button(action: {
+								changeBitRate(bitrate: 0)
+							}) {
+								if settingsStore.bitrate == 0 {
+									Label(L("settings.hostDefault"), systemImage: "checkmark")
+								} else {
+									Text(L("settings.hostDefault"))
+								}
+							}
+							ForEach(bitrates, id: \.self) { bitrate in
+								Button(action: {
+									changeBitRate(bitrate: bitrate)
+								}) {
+									if bitrate == settingsStore.bitrate {
+										Label("\(bitrate) Mbps", systemImage: "checkmark")
+									} else {
+										Text("\(bitrate) Mbps")
+									}
+								}
+							}
+						} label: {
+							Text(L("menu.bitrate"))
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						if DataManager.model.displayConfigs.count > 1 {
+							Menu {
+								Button(L("settings.auto")) {
+									changeDisplay(displayId: "none")
+								}
+								ForEach(DataManager.model.displayConfigs, id: \.self) { config in
+									Button("\(config.name) \(config.adapterName)") {
+										changeDisplay(displayId: config.id)
+									}
+								}
+							} label: {
+								Text(L("menu.switchDisplay"))
+									.padding(8)
+									.frame(maxWidth: .infinity)
+									.multilineTextAlignment(.center)
+							}
+						}
 					}
 
-					Button(action: toggleConstantFps) {
-						Text("\(L("menu.constantFps")): \(dataModel.constantFps ? "ON" : "OFF")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: toggleZoom) {
-						Text("\(L("menu.pinchZoom")): \(zoomEnabled ? "ON" : "OFF")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: toggleTouchMode) {
-						Text("\(L("menu.touchMode")): \(settingsStore.cursorMode == .direct ? "Direct" : "Touchpad")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						showMenu = false
-						showQuickTune = true
-					}) {
-						Text("🎮 \(L("menu.gamepadHub"))")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						showMenu = false
-						showQuickTune = false
-						workStore.isActive.toggle()
-					}) {
-						Text("💼 \(L("menu.workMode")): \(workStore.isActive ? "ON" : "OFF")")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: {
-						showMenu = false
-						if showKeyboard { toggleKeyboard() }
-						showDictationBar = true
-					}) {
-						Text("🎤 \(L("menu.dictate"))")
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
-					}
-					Button(action: openSettings) {
-						Text(L("menu.settings"))
-							.padding(8)
-							.frame(maxWidth: .infinity)
-							.multilineTextAlignment(.center)
+					Group {
+						Button(action: toggleConstantFps) {
+							Text("\(L("menu.constantFps")): \(dataModel.constantFps ? "ON" : "OFF")")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: toggleZoom) {
+							Text("\(L("menu.pinchZoom")): \(zoomEnabled ? "ON" : "OFF")")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: toggleTouchMode) {
+							Text("\(L("menu.touchMode")): \(settingsStore.cursorMode == .direct ? L("settings.cursor.direct") : L("settings.cursor.touchpad"))")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							showMenu = false
+							showQuickTune = true
+						}) {
+							Text("🎮 \(L("menu.gamepadHub"))")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							showMenu = false
+							showQuickTune = false
+							workStore.isActive.toggle()
+						}) {
+							Text("💼 \(L("menu.workMode")): \(workStore.isActive ? "ON" : "OFF")")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							showMenu = false
+							if showKeyboard { toggleKeyboard() }
+							showDictationBar = true
+						}) {
+							Text("🎤 \(L("menu.dictate"))")
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: {
+							showMenu = false
+							reconnectToApply()
+						}) {
+							Text("⚡ \(L("menu.reconnect"))")
+								.foregroundColor(accent)
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
+						Button(action: openSettings) {
+							Text(L("menu.settings"))
+								.padding(8)
+								.frame(maxWidth: .infinity)
+								.multilineTextAlignment(.center)
+						}
 					}
 				}
 				.background(GeometryReader { proxy in
@@ -854,7 +968,7 @@ struct ParsecView: View {
 			.frame(maxHeight: menuRowsHeight)
 			.onPreferenceChange(MenuRowsHeightKey.self) { menuRowsHeight = $0 }
 			Rectangle()
-				.fill(Color("Foreground"))
+				.fill(settingsStore.appTheme.foreground)
 				.opacity(0.25)
 				.frame(height: 1)
 			Button(action: { disconnect()}) {
@@ -866,12 +980,15 @@ struct ParsecView: View {
 					.multilineTextAlignment(.center)
 			}
 		}
-		.background(Rectangle().fill(Color("BackgroundPrompt")))
-		.foregroundColor(Color("Foreground"))
+		.background(Rectangle().fill(settingsStore.appTheme.promptBackground))
+		.overlay(
+			RoundedRectangle(cornerRadius: 10)
+				.stroke(accent.opacity(0.32), lineWidth: 1)
+		)
+		.foregroundColor(settingsStore.appTheme.foreground)
 		.frame(maxWidth: menuWidth)
-		.cornerRadius(8)
+		.cornerRadius(10)
 		.padding(.horizontal)
-		// .edgesIgnoringSafeArea(.all)
 	}
 
 	var overlayTitle: String {
@@ -1002,8 +1119,42 @@ struct ParsecView: View {
 		}
 
 		let dictationShown = $showDictationBar
+		let magnifierShown = $showMagnifier
 		parsecViewController.onRequestDictationBar = {
 			dictationShown.wrappedValue = true
+		}
+
+		let keyboardShown = $showKeyboard
+		parsecViewController.onThreeFingerTap = {
+			switch SettingsHandler.threeFingerTapAction {
+			case .toggleKeyboard:
+				let next = !keyboardShown.wrappedValue
+				keyboardShown.wrappedValue = next
+				vc.setKeyboardVisible(next)
+			case .toggleQuickZoom:
+				vc.cycleSmartZoom()
+			case .toggleMagnifier:
+				magnifierShown.wrappedValue.toggle()
+				UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+			case .toggleWorkMode:
+				WorkModeStore.shared.isActive.toggle()
+			case .toggleGamepad:
+				VirtualGamepadStore.shared.isVisible.toggle()
+			case .toggleHUD:
+				let nextHide = !overlayHidden.wrappedValue
+				overlayHidden.wrappedValue = nextHide
+				keyboardButtonHidden.wrappedValue = nextHide ? true : !SettingsHandler.showKeyboardButton
+				if nextHide { menuShown.wrappedValue = false }
+				vc.updateMenuEdgeSwipe(menuHidden: nextHide)
+			case .openDictation:
+				dictationShown.wrappedValue = true
+			case .none:
+				break
+			}
+		}
+
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+			ConnectionOptimizer.shared.applyNetworkProfileIfNeeded(force: true)
 		}
 
 		let mutedBinding = $muted
@@ -1015,6 +1166,7 @@ struct ParsecView: View {
 			WorkModeStore.shared.releaseAllHeldInputs()
 			vc.resetKeyState()
 			vc.setScopeZoom(1.0)
+			SmartTextDispatcher.reset()
 			CParsec.sendReleaseMessage()
 		}
 
@@ -1060,7 +1212,6 @@ struct ParsecView: View {
 		}
 		WorkModeStore.shared.onRequestPanicRelease = panicRelease
 
-		let keyboardShown = $showKeyboard
         parsecViewController.onKeyboardVisibilityChanged = { visible in
             keyboardShown.wrappedValue = visible
         }
@@ -1121,7 +1272,11 @@ struct ParsecView: View {
 			hostConfigChanged = true
 		}
 		if hostConfigChanged { CParsec.updateHostVideoConfig() }
-		if SettingsHandler.bitrate != bitrateAtOpen { applyBitrate() }
+		if SettingsHandler.bitrate != bitrateAtOpen {
+			applyBitrate()
+		} else if SettingsHandler.autoNetworkProfiles {
+			ConnectionOptimizer.shared.applyNetworkProfileIfNeeded(force: true)
+		}
 		if SettingsHandler.preferredFramesPerSecond != fpsAtOpen { parsecViewController.applyFrameRate() }
 		if SettingsHandler.enablePiP != pipAtOpen {
 			ParsecBackgroundManager.shared.reconnectPending = true
@@ -1225,6 +1380,10 @@ struct ParsecView: View {
 			PictureInPictureManager.shared.teardown()
 		}
 
+		showMagnifier = false
+		parsecViewController.metalRenderer?.setMagnifier(layer: nil, uvRect: nil)
+		SmartTextDispatcher.reset()
+		ConnectionOptimizer.shared.resetSession()
 		CParsec.sendReleaseMessage()
 		parsecViewController.virtualGamepadOverlay?.releaseAllInputs()
 		VirtualGamepadStore.shared.onScopeZoomChanged = nil

@@ -5,9 +5,10 @@ import UIKit
 
 struct ProfileSwitchToastBanner: View {
 	@ObservedObject var store = VirtualGamepadStore.shared
+	@ObservedObject var settings = SettingsStore.shared
 
 	private var accentCyan: Color {
-		Color(red: 0.20, green: 0.78, blue: 1.0)
+		settings.appAccent.color
 	}
 
 	var body: some View {
@@ -43,6 +44,7 @@ struct ProfileSwitchToastBanner: View {
 struct MiniGamingStatsBadge: View {
 	@ObservedObject var telemetry = StreamTelemetry.shared
 	@ObservedObject var store = VirtualGamepadStore.shared
+	@ObservedObject var settings = SettingsStore.shared
 	@State private var dragOffset: CGSize = .zero
 	@State private var batteryPct: Int = 100
 
@@ -56,7 +58,7 @@ struct MiniGamingStatsBadge: View {
 	}
 
 	var body: some View {
-		if store.globalSettings.showMiniStatsBadge && !store.isEditing {
+		if !settings.hideAllStats && store.globalSettings.showMiniStatsBadge && !store.isEditing {
 			GeometryReader { geo in
 				let px = CGFloat(store.globalSettings.miniStatsX) * geo.size.width + dragOffset.width
 				let py = CGFloat(store.globalSettings.miniStatsY) * geo.size.height + dragOffset.height
@@ -122,10 +124,11 @@ struct MiniGamingStatsBadge: View {
 
 struct LiveGyroMeterView: View {
 	@ObservedObject var motion = VirtualGamepadMotionManager.shared
+	@ObservedObject var settings = SettingsStore.shared
 	let active: Bool
 
 	private var accentCyan: Color {
-		Color(red: 0.20, green: 0.78, blue: 1.0)
+		settings.appAccent.color
 	}
 
 	var body: some View {
@@ -159,7 +162,7 @@ struct QuickTunePanel: View {
 	let onOpenAllOptions: () -> Void
 
 	private var accentCyan: Color {
-		Color(red: 0.20, green: 0.78, blue: 1.0)
+		settings.appAccent.color
 	}
 
 	var body: some View {
@@ -489,34 +492,70 @@ struct VoiceDictationBar: View {
 	@ObservedObject var settings = SettingsStore.shared
 	@Binding var isPresented: Bool
 	@State private var inputText: String = ""
+	@State private var keepOpen: Bool = false
+	@State private var pasteFeedback: Bool = false
 
 	private var accentCyan: Color {
-		Color(red: 0.20, green: 0.78, blue: 1.0)
+		settings.appAccent.color
 	}
 
 	var body: some View {
 		VStack {
 			VStack(spacing: 8) {
-				HStack(spacing: 8) {
+				HStack(spacing: 6) {
 					Image(systemName: "mic.fill")
 						.foregroundColor(accentCyan)
 					Text(L("dictate.title"))
 						.font(.system(size: 13, weight: .bold))
 						.foregroundColor(.white)
+						.lineLimit(1)
 
-					Spacer()
+					Spacer(minLength: 4)
+
+					Button(action: {
+						if SmartTextDispatcher.pastePhoneClipboard() {
+							pasteFeedback = true
+							UIImpactFeedbackGenerator(style: .light).impactOccurred()
+							DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { pasteFeedback = false }
+						}
+					}) {
+						HStack(spacing: 3) {
+							Image(systemName: pasteFeedback ? "checkmark" : "doc.on.clipboard")
+								.font(.system(size: 11, weight: .semibold))
+							Text(L("dictate.paste"))
+								.font(.system(size: 11, weight: .semibold))
+						}
+						.foregroundColor(pasteFeedback ? .black : .white)
+						.padding(.horizontal, 8)
+						.padding(.vertical, 5)
+						.background(pasteFeedback ? Color.green : Color.white.opacity(0.16))
+						.cornerRadius(7)
+					}
+
+					Button(action: {
+						keepOpen.toggle()
+						UIImpactFeedbackGenerator(style: .light).impactOccurred()
+					}) {
+						Image(systemName: keepOpen ? "pin.fill" : "pin")
+							.font(.system(size: 11, weight: .bold))
+							.foregroundColor(keepOpen ? .black : .white.opacity(0.85))
+							.padding(.horizontal, 7)
+							.padding(.vertical, 5)
+							.background(keepOpen ? accentCyan : Color.white.opacity(0.14))
+							.cornerRadius(7)
+					}
 
 					Button(action: {
 						settings.hostLayoutShortcut.sendToHost()
 						UIImpactFeedbackGenerator(style: .light).impactOccurred()
 					}) {
-						HStack(spacing: 4) {
+						HStack(spacing: 3) {
 							Text("🌐")
-							Text("\(L("dictate.switchLang")) (\(settings.hostLayoutShortcut.displayName))")
-								.font(.system(size: 11, weight: .semibold))
+							Text(settings.hostLayoutShortcut.displayName)
+								.font(.system(size: 10, weight: .semibold))
 						}
 						.foregroundColor(.white)
-						.padding(.horizontal, 9)
+						.padding(.horizontal, 8)
 						.padding(.vertical, 5)
 						.background(Color.white.opacity(0.16))
 						.cornerRadius(7)
@@ -530,7 +569,7 @@ struct VoiceDictationBar: View {
 				}
 
 				HStack(spacing: 8) {
-					AutoFocusTextField(text: $inputText, placeholder: L("dictate.placeholder"), onSubmit: {
+					AutoFocusTextField(text: $inputText, placeholder: L("dictate.placeholder"), accentColor: settings.appAccent.uiColor, onSubmit: {
 						sendAndClose(pressEnter: true)
 					})
 					.frame(height: 38)
@@ -562,7 +601,7 @@ struct VoiceDictationBar: View {
 				}
 			}
 			.padding(12)
-			.frame(maxWidth: 580)
+			.frame(maxWidth: 620)
 			.background(Color.black.opacity(0.88))
 			.overlay(
 				RoundedRectangle(cornerRadius: 14)
@@ -581,20 +620,23 @@ struct VoiceDictationBar: View {
 		guard !text.isEmpty else { return }
 		SmartTextDispatcher.sendText(text, pressEnterAfter: pressEnter)
 		inputText = ""
-		isPresented = false
+		if !keepOpen {
+			isPresented = false
+		}
 	}
 }
 
 private struct AutoFocusTextField: UIViewRepresentable {
 	@Binding var text: String
 	let placeholder: String
+	let accentColor: UIColor
 	let onSubmit: () -> Void
 
 	func makeUIView(context: Context) -> UITextField {
 		let tf = UITextField()
 		tf.delegate = context.coordinator
 		tf.textColor = .white
-		tf.tintColor = UIColor(red: 0.20, green: 0.78, blue: 1.0, alpha: 1.0)
+		tf.tintColor = accentColor
 		tf.keyboardType = .default
 		tf.returnKeyType = .send
 		tf.autocorrectionType = .default
@@ -610,6 +652,7 @@ private struct AutoFocusTextField: UIViewRepresentable {
 	}
 
 	func updateUIView(_ uiView: UITextField, context: Context) {
+		uiView.tintColor = accentColor
 		if uiView.text != text {
 			uiView.text = text
 		}

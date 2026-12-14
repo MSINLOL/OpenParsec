@@ -29,6 +29,7 @@ struct MainView: View {
 	@State var isConnecting: Bool = false
 	@State var waitingForApproval: Bool = false
 	@State var retryingConnect: Bool = false
+	@State var connectAttemptCount: Int = 1
 	@State var connectPolls = 0
 	@State var connectingToName: String = ""
 	@State var pollTimer: Timer?
@@ -45,6 +46,11 @@ struct MainView: View {
 	@State var sessionExpired: Bool = false
 
 	@State private var lastHostShown: String?
+	@ObservedObject private var settingsStore = SettingsStore.shared
+	@ObservedObject private var optimizer = ConnectionOptimizer.shared
+
+	private var theme: AppThemeStyle { settingsStore.appTheme }
+	private var accent: Color { settingsStore.appAccent.color }
 
 	var busy: Bool {
 		isConnecting || inSettings
@@ -58,10 +64,10 @@ struct MainView: View {
 		ZStack {
 			// Background
 			Rectangle()
-				.fill(Color("BackgroundTab"))
+				.fill(theme.tabBackground)
 				.edgesIgnoringSafeArea(.all)
 			Rectangle()
-				.fill(Color("BackgroundGray"))
+				.fill(theme.pageBackground)
 				.padding(.vertical, 52)
 
 			// Main controls
@@ -71,30 +77,19 @@ struct MainView: View {
 					Button(action: { showLogoutAlert = true }, label: { Image("SymbolExit").scaleEffect(x: -1) })
 						.padding()
 						.alert(isPresented: $showLogoutAlert) {
-							Alert(title: Text("Are you sure you want to logout?"), primaryButton: .destructive(Text("Logout"), action: logout), secondaryButton: .cancel(Text("Cancel")))
+							Alert(title: Text("Are you sure you want to logout?"), primaryButton: .destructive(Text(L("main.signOut")), action: logout), secondaryButton: .cancel(Text(L("main.cancel"))))
 						}
-//					Button(action: {
-//						if let c = controller
-//						{
-//							c.setView(.test)
-//
-//						}
-//						
-//					}, label: {
-//						Text("Show TestView")
-//					})
 
 					Spacer()
 					HStack {
 						if page == .hosts {
-							// Probably not the best solution for equal spacing, but I don't know how to do math properly in SwiftUI. Please send me an issue if you have a better solution.
 							Image(systemName: "arrow.clockwise")
 								.padding(4)
 								.opacity(0)
 
 							Text(hostCountStr)
 								.multilineTextAlignment(.center)
-								.foregroundColor(Color("Foreground"))
+								.foregroundColor(theme.foreground)
 								.font(.system(size: 20, weight: .medium))
 							Button(action: refreshHosts, label: { Image(systemName: "arrow.clockwise") })
 								.padding(4)
@@ -103,7 +98,7 @@ struct MainView: View {
 						} else if page == .friends {
 							Text(friendCountStr)
 								.multilineTextAlignment(.center)
-								.foregroundColor(Color("Foreground"))
+								.foregroundColor(theme.foreground)
 								.font(.system(size: 20, weight: .medium))
 						}
 					}
@@ -111,8 +106,8 @@ struct MainView: View {
 					Button(action: { withAnimation(.easeInOut(duration: 0.24)) { inSettings = true } }, label: { Image(systemName: "gear") })
 						.padding()
 				}
-				.foregroundColor(Color("AccentColor"))
-				.background(Color("BackgroundTab")
+				.foregroundColor(accent)
+				.background(theme.tabBackground
 					.frame(height: 52)
 					.shadow(color: Color("Shading"), radius: 4, y: 6)
 					.mask(Rectangle().frame(height: 80).offset(y: 50))
@@ -123,22 +118,50 @@ struct MainView: View {
 					// Hosts page
 					ScrollView(.vertical) {
 						VStack {
+							// Live Connection Booster status badge (Wi-Fi vs 4G/5G + Bitrate + H.265)
+							HStack(spacing: 6) {
+								Image(systemName: optimizer.isOnCellular ? "antenna.radiowaves.left.and.right" : "wifi")
+									.font(.system(size: 11, weight: .bold))
+									.foregroundColor(accent)
+								Text(optimizer.isOnCellular ? "4G/5G" : "Wi-Fi")
+									.font(.system(size: 11, weight: .bold))
+								Text("•")
+									.opacity(0.45)
+								Text(optimizer.recommendedBitrateMbps() > 0 ? "\(optimizer.recommendedBitrateMbps()) Mbps" : L("settings.hostDefault"))
+									.font(.system(size: 11, weight: .semibold))
+								Text("•")
+									.opacity(0.45)
+								Text(optimizer.effectiveUseH265 ? "H.265" : "H.264")
+									.font(.system(size: 11, weight: .bold))
+									.foregroundColor(accent)
+								if settingsStore.adaptiveBitrateEnabled {
+									Text("• ⚡")
+										.font(.system(size: 11))
+								}
+							}
+							.foregroundColor(theme.foreground.opacity(0.88))
+							.padding(.horizontal, 12)
+							.padding(.vertical, 6)
+							.background(Capsule().fill(theme.cardBackground))
+							.overlay(Capsule().stroke(accent.opacity(0.35), lineWidth: 0.9))
+							.padding(.bottom, 4)
+
 							if sessionExpired {
 								HStack {
 									Text("Your Parsec session expired")
-										.foregroundColor(Color("Foreground"))
+										.foregroundColor(theme.foreground)
 									Spacer()
 									Button(action: logout) {
 										Text("Sign In")
 											.fontWeight(.semibold)
-											.foregroundColor(Color("AccentColor"))
+											.foregroundColor(accent)
 											.frame(minWidth: 44, minHeight: 44)
 											.contentShape(Rectangle())
 									}
 								}
 								.padding(.horizontal, 12)
 								.padding(.vertical, 2)
-								.background(Rectangle().fill(Color("BackgroundPrompt")))
+								.background(Rectangle().fill(theme.promptBackground))
 								.cornerRadius(8)
 								.frame(maxWidth: 400)
 								.padding(.horizontal)
@@ -146,19 +169,19 @@ struct MainView: View {
 							if let refreshError = refreshError {
 								HStack {
 									Text(refreshError)
-										.foregroundColor(Color("Foreground"))
+										.foregroundColor(theme.foreground)
 									Spacer()
 									Button(action: refreshHosts) {
-										Text("Retry")
+										Text(L("main.retry"))
 											.fontWeight(.semibold)
-											.foregroundColor(Color("AccentColor"))
+											.foregroundColor(accent)
 											.frame(minWidth: 44, minHeight: 44)
 											.contentShape(Rectangle())
 									}
 								}
 								.padding(.horizontal, 12)
 								.padding(.vertical, 2)
-								.background(Rectangle().fill(Color("BackgroundPrompt")))
+								.background(Rectangle().fill(theme.promptBackground))
 								.cornerRadius(8)
 								.frame(maxWidth: 400)
 								.padding(.horizontal)
@@ -168,7 +191,7 @@ struct MainView: View {
 									ActivityIndicator(isAnimating: $isRefreshing, style: .medium, tint: UIColor(named: "Foreground") ?? .white)
 										.frame(width: 20, height: 20)
 									Text("Refreshing hosts...")
-										.foregroundColor(Color("Foreground"))
+										.foregroundColor(theme.foreground)
 								}
 							} else if !refreshTime.isEmpty {
 								Text(refreshTime)
@@ -187,18 +210,19 @@ struct MainView: View {
 										}
 										Spacer()
 										Button(action: reconnectLastHost) {
-											Text("Reconnect")
+											Text(L("main.connect"))
 												.lineLimit(1)
 												.fixedSize()
-												.foregroundColor(.white)
+												.foregroundColor(.black)
+												.font(.system(size: 15, weight: .bold))
 												.padding(.horizontal, 16)
 												.frame(minHeight: 44)
-												.background(Color("AccentColor"))
-												.cornerRadius(8)
+												.background(accent)
+												.cornerRadius(10)
 										}
 										Button(action: clearLastHost) {
 											Image(systemName: "xmark")
-												.foregroundColor(Color("Foreground"))
+												.foregroundColor(theme.foreground)
 												.opacity(0.5)
 												.frame(width: 44, height: 44)
 												.contentShape(Rectangle())
@@ -206,7 +230,7 @@ struct MainView: View {
 									}
 									.padding()
 									HStack {
-										Toggle("Reconnect on app launch", isOn: Binding(
+										Toggle(L("settings.autoConnect"), isOn: Binding(
 											get: { SettingsHandler.autoConnectOnLaunch },
 											set: { SettingsHandler.autoConnectOnLaunch = $0 }
 										))
@@ -217,8 +241,8 @@ struct MainView: View {
 									.padding(.bottom, 10)
 								}
 								.frame(maxWidth: 400)
-								.background(Rectangle().fill(Color("BackgroundCard")))
-								.cornerRadius(8)
+								.background(Rectangle().fill(theme.cardBackground))
+								.cornerRadius(12)
 							}
 							ForEach(hosts) { i in
 								ZStack {
@@ -238,7 +262,7 @@ struct MainView: View {
 														.resizable()
 														.aspectRatio(contentMode: .fit)
 														.frame(width: 64, height: 64)
-														.background(Rectangle().fill(Color("BackgroundPrompt")))
+														.background(Rectangle().fill(theme.promptBackground))
 														.cornerRadius(8)
 												})
 										Text(i.hostname)
@@ -249,14 +273,15 @@ struct MainView: View {
 											.multilineTextAlignment(.center)
 											.opacity(0.5)
 										Button(action: { connectTo(i) }) {
-											Text("Connect")
+											Text(L("main.connect"))
 												.lineLimit(1)
 												.fixedSize()
-												.foregroundColor(.white)
+												.font(.system(size: 15, weight: .bold))
+												.foregroundColor(.black)
 												.padding(.horizontal, 28)
 												.frame(minHeight: 44)
-												.background(Color("AccentColor"))
-												.cornerRadius(8)
+												.background(accent)
+												.cornerRadius(10)
 										}
 									}
 
@@ -274,8 +299,8 @@ struct MainView: View {
 								}
 								.padding()
 								.frame(maxWidth: 400)
-								.background(Rectangle().fill(Color("BackgroundCard")))
-								.cornerRadius(8)
+								.background(Rectangle().fill(theme.cardBackground))
+								.cornerRadius(12)
 								.contextMenu {
 									Button(action: { UIPasteboard.general.string = i.hostname }) {
 										Label("Copy Name", systemImage: "doc.on.doc")
@@ -388,10 +413,10 @@ struct MainView: View {
 					{
 						VStack {
 							Image(systemName: "desktopcomputer")
-							Text("Hosts")
+							Text(L("main.hosts"))
 						}
 					})
-					.foregroundColor(Color(page == .hosts ? "AccentColor" : "ForegroundInactive"))
+					.foregroundColor(page == .hosts ? accent : Color("ForegroundInactive"))
 					.disabled(page == .hosts)
 					Spacer()
 					Button(action: { page = .friends }, label:
@@ -401,12 +426,12 @@ struct MainView: View {
 							Text("Friends")
 						}
 					})
-					.foregroundColor(Color(page == .friends ? "AccentColor" : "ForegroundInactive"))
+					.foregroundColor(page == .friends ? accent : Color("ForegroundInactive"))
 					.disabled(page == .friends)
 					Spacer()
 				}
 				.padding([.leading, .bottom, .trailing], 4)
-				.background(Color("BackgroundTab")
+				.background(theme.tabBackground
 					.padding(.top, -8)
 					.shadow(color: Color("Shading"), radius: 4, y: -2)
 					.mask(Rectangle().frame(height: 80).offset(y: -50))
@@ -427,13 +452,17 @@ struct MainView: View {
 			if isConnecting {
 				VStack(spacing: 12) {
 					ActivityIndicator(isAnimating: $isConnecting, style: .large, tint: .white)
-					Text(waitingForApproval ? "Waiting for \(connectingToName) to approve you..." : retryingConnect ? "\(connectingToName) didn't answer, trying again..." : "Requesting connection to \(connectingToName)...")
+					Text(waitingForApproval
+						 ? "Waiting for \(connectingToName) to approve you..."
+						 : (connectAttemptCount > 1
+							? "\(L("main.connecting")) \(connectingToName) (\(L("main.attempt")) \(connectAttemptCount)/3)..."
+							: "\(L("main.connecting")) \(connectingToName)..."))
 						.font(.system(size: 16, weight: .medium))
 						.foregroundColor(.white)
 						.multilineTextAlignment(.center)
 						.padding(.horizontal)
 					Button(action: cancelConnection) {
-						Text("Cancel")
+						Text(L("main.cancel"))
 							.font(.system(size: 15, weight: .semibold))
 							.foregroundColor(.white)
 							.padding(.horizontal, 20)
@@ -450,7 +479,9 @@ struct MainView: View {
 				.background(Color.black.opacity(0.85).edgesIgnoringSafeArea(.all))
 			}
 		}
-		.foregroundColor(Color("Foreground"))
+		.foregroundColor(theme.foreground)
+		.accentColor(accent)
+		.preferredColorScheme(theme.colorScheme)
 	}
 
 	func initView() {
@@ -707,6 +738,10 @@ struct MainView: View {
 		pollTimer = nil
 		CParsec.initialize()
 		DataManager.model.reset()
+		if !retried {
+			connectAttemptCount = 1
+			ConnectionOptimizer.shared.resetSession()
+		}
 		ParsecBackgroundManager.shared.reconnectAttempts = 0
 		connectingToName = who.hostname
 		retryingConnect = retried
@@ -714,14 +749,14 @@ struct MainView: View {
 
 		connectStartedAt = Date()
 		let status = CParsec.connect(who.id)
-		appNote("[connect] started, status \(status.rawValue), network \(NetworkWatcher.shared.interfaceDescription)")
+		appNote("[connect] started (attempt \(connectAttemptCount)/3), status \(status.rawValue), network \(NetworkWatcher.shared.interfaceDescription)")
 		connectPolls = 0
-		attemptPolicy = ConnectionAttemptPolicy()
+		attemptPolicy = ConnectionAttemptPolicy(maxPolls: max(16, SettingsHandler.fastConnectTimeoutSec * 4))
 		approvalPolls = 0
 		approvalStartedAt = nil
 
-		// Polling status
-		pollTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+		// Fast 0.25s polling for snappier connect handshake
+		pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
 			MainActor.assumeIsolated {
 				pollConnect(who)
 			}
@@ -735,7 +770,7 @@ struct MainView: View {
 
 		if let err = CParsec.setupError, err.at > connectStartedAt, status == PARSEC_CONNECTING || status == CONNECT_WRN_APPROVAL {
 			CParsec.setupError = nil
-			appNote("[connect] sdk setup failed after \(connectPolls) polls, retried \(retryingConnect): \(err.line)")
+			appNote("[connect] sdk setup failed after \(connectPolls) polls (attempt \(connectAttemptCount)): \(err.line)")
 			retryOrGiveUp(who)
 			return
 		}
@@ -745,31 +780,32 @@ struct MainView: View {
 			return
 		}
 
-		if ConnectionAttemptPolicy.shouldRetry(isPeerFailure: status.isPeerConnectionFailure, alreadyRetried: retryingConnect) {
-			appNote("[connect] retrying peer setup, code \(status.rawValue)")
+		if status.isPeerConnectionFailure && connectAttemptCount < 3 {
+			appNote("[connect] retrying peer setup (attempt \(connectAttemptCount + 1)/3), code \(status.rawValue)")
 			retryOrGiveUp(who)
 			return
 		}
 
 		if status == CONNECT_WRN_APPROVAL {
 			if approvalStartedAt == nil {
-				appNote("[connect] status \(status.rawValue) after \(connectPolls) polls, retried \(retryingConnect)")
-				if connectPolls >= 20 {
+				appNote("[connect] status \(status.rawValue) after \(connectPolls) polls, attempt \(connectAttemptCount)")
+				if connectPolls >= 80 {
 					retryOrGiveUp(who)
 					return
 				}
 			}
 			approvalStartedAt = approvalStartedAt ?? Date()
 			approvalPolls += 1
-			attemptPolicy = ConnectionAttemptPolicy()
+			attemptPolicy = ConnectionAttemptPolicy(maxPolls: max(16, SettingsHandler.fastConnectTimeoutSec * 4))
 			if !waitingForApproval { withAnimation { waitingForApproval = true } }
-			if approvalPolls < 60 { return }
+			if approvalPolls < 240 { return }
 		}
 
 		withAnimation {
 			isConnecting = false
 			waitingForApproval = false
 			retryingConnect = false
+			connectAttemptCount = 1
 		}
 		appNote("[connect] result \(status.rawValue)")
 
@@ -791,7 +827,8 @@ struct MainView: View {
 	func retryOrGiveUp(_ who: IdentifiableHostInfo) {
 		pollTimer?.invalidate()
 		CParsec.disconnect()
-		if !retryingConnect {
+		if connectAttemptCount < 3 {
+			connectAttemptCount += 1
 			connectTo(who, retried: true)
 			return
 		}
@@ -799,6 +836,7 @@ struct MainView: View {
 			isConnecting = false
 			retryingConnect = false
 			waitingForApproval = false
+			connectAttemptCount = 1
 		}
 		baseAlertText = "\(who.hostname) didn't answer the connection request"
 		showBaseAlert = true
