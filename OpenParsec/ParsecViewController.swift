@@ -77,6 +77,8 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 
 	enum TwoFingerMode { case undecided, zoom, scroll }
 	var twoFingerMode: TwoFingerMode = .undecided
+	var isPinchingZoom = false
+	var lastPinchEndTime: CFTimeInterval = 0
 	var startPinchDistance: CGFloat = 0
 	var lastPinchDistance: CGFloat = 0
 	var startTwoFingerMidpoint: CGPoint = .zero
@@ -197,10 +199,10 @@ class ParsecViewController: UIViewController, UIScrollViewDelegate, ParsecTouchI
 				lastImg = currentImg!
 			}
 
-			// While dragging, the touch handler owns the cursor position and viewport (smooth,
-			// input-driven). When idle, follow the host's reported cursor so host- or keyboard-
-			// driven moves are reflected and any prediction drift is corrected.
-			if !isDragging && !clickHoldActive && !cursorMomentumActive {
+			// While dragging or pinching, the touch handler owns the cursor position and viewport (smooth,
+			// input-driven). Never snap the viewport from host cursor echoes during or right after a pinch!
+			let pinchRecent = isPinchingZoom || activeTouches.count >= 2 || (CACurrentMediaTime() - lastPinchEndTime < 0.45)
+			if !isDragging && !clickHoldActive && !cursorMomentumActive && !pinchRecent {
 				let fingerSet = SettingsHandler.cursorMode == .direct
 					&& abs(cursorContentPos.x - CGFloat(currentMouseX)) < 1
 					&& abs(cursorContentPos.y - CGFloat(currentMouseY)) < 1
@@ -839,11 +841,13 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		if new == 0 {
 			let flingCursor = (old == 1) && isDragging && !twoFingerResidual && !clickHoldActive && !suppressSingleFingerTap
 			let flingScroll = (old >= 2) && (twoFingerMode == .scroll)
+			let endedZoom = (old >= 2) && (twoFingerMode == .zoom || isPinchingZoom)
 			releaseClickHoldIfNeeded()   // defensive: the left button must never stay stuck down
 			endCursorIfNeeded()
 			isDragging = false
 			twoFingerResidual = false
 			twoFingerMode = .undecided
+			if endedZoom { finishPinchZoom() }
 			if flingCursor { startCursorMomentum() }
 			if flingScroll { startScrollMomentum() }
 		} else if new == 1 {
@@ -851,6 +855,7 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 				// Leftover finger after a two-finger gesture: stay inert until full lift so it
 				// doesn't jump the cursor.
 				if twoFingerMode == .scroll { startScrollMomentum() }
+				if twoFingerMode == .zoom || isPinchingZoom { finishPinchZoom() }
 				twoFingerResidual = true
 				twoFingerMode = .undecided
 			} else if old == 0 {
@@ -894,6 +899,7 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		releaseClickHoldIfNeeded()
 		endCursorIfNeeded()
 		isDragging = false
+		isPinchingZoom = false
 		twoFingerResidual = false
 		twoFingerMode = .undecided
 		activeTouches = []
@@ -943,6 +949,7 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 
 	private func beginTwoFinger() {
 		twoFingerMode = .undecided
+		isPinchingZoom = false
 		twoFingerDidMove = false
 		accumulatedScrollY = 0.0
 		let d = twoFingerDistanceAndMidpoint()
@@ -1029,17 +1036,50 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		let d = twoFingerDistanceAndMidpoint()
 		if twoFingerMode == .undecided {
 			let distDelta = abs(d.distance - startPinchDistance)
-			let midDelta = hypot(d.midpoint.x - startTwoFingerMidpoint.x, d.midpoint.y - startTwoFingerMidpoint.y)
-			let deadZone: CGFloat = 12.0
-			if distDelta > deadZone || midDelta > deadZone {
-				twoFingerMode = (distDelta > midDelta && zoomEnabled) ? .zoom : .scroll
+			let dx = abs(d.midpoint.x - startTwoFingerMidpoint.x)
+			let dy = abs(d.midpoint.y - startTwoFingerMidpoint.y)
+			let midDelta = hypot(dx, dy)
+
+			if zoomEnabled && distDelta > 8.0 && distDelta >= midDelta * 0.65 {
+				twoFingerMode = .zoom
+				isPinchingZoom = true
+				twoFingerDidMove = true
+				lastPinchDistance = d.distance
+				lastTwoFingerMidpoint = d.midpoint
+				return
+			} else if zoomEnabled && scrollView.zoomScale > 1.05 && midDelta > 10.0 && dx > dy * 1.15 {
+				// While zoomed in, horizontal/diagonal 2-finger drag pans smoothly instead of hijacking scroll wheel
+				twoFingerMode = .zoom
+				isPinchingZoom = true
+				twoFingerDidMove = true
+				lastPinchDistance = d.distance
+				lastTwoFingerMidpoint = d.midpoint
+				return
+			} else if midDelta > 12.0 {
+				twoFingerMode = .scroll
 				twoFingerDidMove = true
 			}
+		} else if twoFingerMode == .scroll && zoomEnabled && abs(d.distance - startPinchDistance) > 34.0 {
+			// User clearly spread/pinched fingers after starting a slight move -> switch cleanly into zoom
+			twoFingerMode = .zoom
+			isPinchingZoom = true
+			accumulatedScrollY = 0.0
+			scrollVelocity = 0.0
+			lastPinchDistance = d.distance
+			lastTwoFingerMidpoint = d.midpoint
+			return
 		}
+
 		switch twoFingerMode {
 		case .zoom:
-			if lastPinchDistance > 0 {
-				applyZoom(to: scrollView.zoomScale * (d.distance / lastPinchDistance), anchorInView: d.midpoint)
+			if lastPinchDistance >= 12.0 && d.distance >= 12.0 {
+				let rawRatio = d.distance / lastPinchDistance
+				let clampedRatio = min(max(rawRatio, 0.75), 1.35)
+				applyZoom(
+					to: scrollView.zoomScale * clampedRatio,
+					fromAnchor: lastTwoFingerMidpoint,
+					toAnchor: d.midpoint
+				)
 			}
 		case .scroll:
 			let deltaY = Float(d.midpoint.y - lastTwoFingerMidpoint.y)
@@ -1063,6 +1103,35 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		}
 		lastPinchDistance = d.distance
 		lastTwoFingerMidpoint = d.midpoint
+	}
+
+	private func finishPinchZoom() {
+		isPinchingZoom = false
+		lastPinchEndTime = CACurrentMediaTime()
+		if scrollView.zoomScale < 1.06 {
+			UIView.animate(withDuration: 0.16, animations: {
+				self.scrollView.zoomScale = 1.0
+				self.scrollView.contentOffset = .zero
+			}, completion: { _ in
+				self.updateRenderScale()
+				self.positionCursorOverlay()
+				WorkModeStore.shared.currentZoomScale = 1.0
+			})
+			return
+		}
+		updateRenderScale()
+		WorkModeStore.shared.currentZoomScale = Double(scrollView.zoomScale)
+		// In touchpad mode, gently park cursor at viewport center ONCE after pinch completes so the next
+		// 1-finger drag starts smoothly from where the user zoomed in without snapping back.
+		if SettingsHandler.cursorMode == .touchpad && !CParsec.mouseInfo.mousePositionRelative {
+			let bottomInset = keyboardVisible ? keyboardHeight : 0.0
+			let z = scrollView.zoomScale
+			let cx = (scrollView.bounds.width * 0.5 + scrollView.contentOffset.x) / z
+			let cy = ((scrollView.bounds.height - bottomInset) * 0.5 + scrollView.contentOffset.y) / z
+			cursorContentPos = clampToContent(CGPoint(x: cx, y: cy))
+			CParsec.sendMousePosition(Int32(cursorContentPos.x), Int32(cursorContentPos.y))
+		}
+		positionCursorOverlay()
 	}
 
 	private func startCursorMomentum() {
@@ -1160,36 +1229,35 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 		if !stillActive { stopMomentum() }
 	}
 
-	// Manually zoom the scroll view around a screen-space anchor (the pinch midpoint), keeping the
-	// content point under the anchor fixed. Replaces the scroll view's own pinch recognizer.
-	private func applyZoom(to targetScale: CGFloat, anchorInView anchor: CGPoint) {
+	// Manually zoom and pan the scroll view around the live two-finger midpoint (simultaneous pinch + pan).
+	private func applyZoom(to targetScale: CGFloat, fromAnchor prevAnchor: CGPoint, toAnchor newAnchor: CGPoint) {
 		let oldZoom = scrollView.zoomScale
 		let newZoom = min(max(targetScale, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
-		guard abs(newZoom - oldZoom) > 0.0001 else { return }
+		let moved = hypot(newAnchor.x - prevAnchor.x, newAnchor.y - prevAnchor.y) > 0.1
+		guard abs(newZoom - oldZoom) > 0.0001 || moved else { return }
+
 		let off = scrollView.contentOffset
-		let contentX = (anchor.x + off.x) / oldZoom
-		let contentY = (anchor.y + off.y) / oldZoom
-		scrollView.zoomScale = newZoom
-		setPanHandleAxes()
-		if pinnedToKeyboard {
-			pinnedToKeyboard = false
-			scrollView.contentInset.top = 0
-			updatePanHandle()
+		let contentX = (prevAnchor.x + off.x) / oldZoom
+		let contentY = (prevAnchor.y + off.y) / oldZoom
+
+		if abs(newZoom - oldZoom) > 0.0001 {
+			scrollView.zoomScale = newZoom
+			setPanHandleAxes()
+			if pinnedToKeyboard {
+				pinnedToKeyboard = false
+				scrollView.contentInset.top = 0
+				updatePanHandle()
+			}
 		}
-		var newOff = CGPoint(x: contentX * newZoom - anchor.x, y: contentY * newZoom - anchor.y)
-		let maxX = max(0, scrollView.contentSize.width - scrollView.bounds.width)
-		let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
-		newOff.x = min(max(0, newOff.x), maxX)
-		newOff.y = min(max(0, newOff.y), maxY)
-		scrollView.setContentOffset(newOff, animated: false)
-		// Park the cursor at the viewport centre after zooming so a later drag doesn't snap the view.
+
 		let bottomInset = keyboardVisible ? keyboardHeight : 0.0
-		let centerX = (scrollView.bounds.width / 2 + scrollView.contentOffset.x) / newZoom
-		let centerY = ((scrollView.bounds.height - bottomInset) / 2 + scrollView.contentOffset.y) / newZoom
-		cursorContentPos = clampToContent(CGPoint(x: centerX, y: centerY))
-		if !CParsec.mouseInfo.mousePositionRelative {
-			CParsec.sendMousePosition(Int32(cursorContentPos.x), Int32(cursorContentPos.y))
-		}
+		let maxX = max(0, view.bounds.width * newZoom - scrollView.bounds.width)
+		let maxY = max(0, view.bounds.height * newZoom - scrollView.bounds.height + bottomInset)
+		let newOff = CGPoint(
+			x: min(max(0, contentX * newZoom - newAnchor.x), maxX),
+			y: min(max(0, contentY * newZoom - newAnchor.y), maxY)
+		)
+		scrollView.setContentOffset(newOff, animated: false)
 		positionCursorOverlay()
 	}
 
@@ -1321,7 +1389,8 @@ extension ParsecViewController: UIGestureRecognizerDelegate {
 	}
 
 	func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-		centerViewportOnCursorPos()
+		updateRenderScale()
+		positionCursorOverlay()
 	}
 
 	func keepCursorAboveKeyboard() {

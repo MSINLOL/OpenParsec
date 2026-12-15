@@ -1420,7 +1420,32 @@ final class VirtualGamepadOverlayView: UIView {
 			}
 
 		case .combo(let atoms):
-			for atom in atoms { sendComboAtom(atom, pressed: pressed) }
+			// Press keyboard modifiers (Ctrl/Shift/Alt/Win) slightly before regular keys,
+			// and release regular keys before modifiers so Windows/games never miss shortcuts!
+			let isModAtom: (VirtualComboAtom) -> Bool = { atom in
+				if case .keyboardKey(let code, _) = atom {
+					return code >= 224 && code <= 231
+				}
+				return false
+			}
+			let modAtoms = atoms.filter(isModAtom)
+			let nonModAtoms = atoms.filter { !isModAtom($0) }
+			if modAtoms.isEmpty || nonModAtoms.isEmpty {
+				let ordered = pressed ? atoms : Array(atoms.reversed())
+				for atom in ordered { sendComboAtom(atom, pressed: pressed) }
+			} else if pressed {
+				for m in modAtoms { sendComboAtom(m, pressed: true) }
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
+					guard let self = self else { return }
+					for k in nonModAtoms { self.sendComboAtom(k, pressed: true) }
+				}
+			} else {
+				for k in nonModAtoms.reversed() { sendComboAtom(k, pressed: false) }
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) { [weak self] in
+					guard let self = self else { return }
+					for m in modAtoms.reversed() { self.sendComboAtom(m, pressed: false) }
+				}
+			}
 
 		case .macro, .switchProfile, .cycleNextProfile, .holdProfileLayer, .sniperSens, .scopeZoom, .toggleGyro, .recenterGyro:
 			break

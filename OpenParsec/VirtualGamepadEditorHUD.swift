@@ -805,13 +805,389 @@ struct RebindActionChoice: Identifiable {
 	}
 }
 
+// MARK: - Reusable Custom Keyboard Shortcut / Combo Builder (v8.2)
+
+struct CustomShortcutBuilderView: View {
+	@ObservedObject private var settings = SettingsStore.shared
+
+	let initialAction: VirtualControlAction?
+	let initialLabel: String
+	let confirmTitle: String
+	let onApply: (VirtualControlAction, String) -> Void
+
+	@State private var useCtrl: Bool = false
+	@State private var useShift: Bool = false
+	@State private var useAlt: Bool = false
+	@State private var useWin: Bool = false
+	@State private var extraAtoms: [VirtualComboAtom] = []
+	@State private var customLabel: String = ""
+	@State private var keyQuery: String = ""
+	@State private var didSeedInitial: Bool = false
+
+	private var accent: Color { settings.appAccent.color }
+
+	private struct QuickPreset: Identifiable {
+		let id: String
+		let title: String
+		let ctrl: Bool
+		let shift: Bool
+		let alt: Bool
+		let win: Bool
+		let keyCode: UInt32
+		let keyLabel: String
+	}
+
+	private static let quickPresets: [QuickPreset] = [
+		QuickPreset(id: "cc", title: "Ctrl+C", ctrl: true, shift: false, alt: false, win: false, keyCode: 6, keyLabel: "C"),
+		QuickPreset(id: "cv", title: "Ctrl+V", ctrl: true, shift: false, alt: false, win: false, keyCode: 25, keyLabel: "V"),
+		QuickPreset(id: "cz", title: "Ctrl+Z", ctrl: true, shift: false, alt: false, win: false, keyCode: 29, keyLabel: "Z"),
+		QuickPreset(id: "csz", title: "Ctrl+Shift+Z", ctrl: true, shift: true, alt: false, win: false, keyCode: 29, keyLabel: "Z"),
+		QuickPreset(id: "cs", title: "Ctrl+S", ctrl: true, shift: false, alt: false, win: false, keyCode: 22, keyLabel: "S"),
+		QuickPreset(id: "ca", title: "Ctrl+A", ctrl: true, shift: false, alt: false, win: false, keyCode: 4, keyLabel: "A"),
+		QuickPreset(id: "atab", title: "Alt+Tab", ctrl: false, shift: false, alt: true, win: false, keyCode: 43, keyLabel: "TAB"),
+		QuickPreset(id: "af4", title: "Alt+F4", ctrl: false, shift: false, alt: true, win: false, keyCode: 61, keyLabel: "F4"),
+		QuickPreset(id: "stab", title: "Shift+Tab", ctrl: false, shift: true, alt: false, win: false, keyCode: 43, keyLabel: "TAB"),
+		QuickPreset(id: "wind", title: "Win+D", ctrl: false, shift: false, alt: false, win: true, keyCode: 7, keyLabel: "D"),
+		QuickPreset(id: "wing", title: "Win+G", ctrl: false, shift: false, alt: false, win: true, keyCode: 10, keyLabel: "G"),
+		QuickPreset(id: "tm", title: "Ctrl+Shift+Esc", ctrl: true, shift: true, alt: false, win: false, keyCode: 41, keyLabel: "ESC"),
+		QuickPreset(id: "cw", title: "Ctrl+W", ctrl: true, shift: false, alt: false, win: false, keyCode: 26, keyLabel: "W"),
+		QuickPreset(id: "ct", title: "Ctrl+T", ctrl: true, shift: false, alt: false, win: false, keyCode: 23, keyLabel: "T")
+	]
+
+	private var composedAtoms: [VirtualComboAtom] {
+		var list: [VirtualComboAtom] = []
+		if useCtrl { list.append(.keyboardKey(keyCode: 224, keyName: "CTRL")) }
+		if useShift { list.append(.keyboardKey(keyCode: 225, keyName: "SHIFT")) }
+		if useAlt { list.append(.keyboardKey(keyCode: 226, keyName: "ALT")) }
+		if useWin { list.append(.keyboardKey(keyCode: 227, keyName: "WIN")) }
+		for atom in extraAtoms where !list.contains(atom) {
+			list.append(atom)
+		}
+		return list
+	}
+
+	private var autoShortLabel: String {
+		let atoms = composedAtoms
+		if atoms.isEmpty { return "" }
+		let full = atoms.map { $0.shortLabel }.joined(separator: "+")
+		if full.count <= 9 { return full }
+		let compact = atoms.map { a -> String in
+			switch a.shortLabel {
+			case "CTRL": return "C"
+			case "SHIFT": return "S"
+			case "ALT": return "A"
+			case "WIN": return "W"
+			default: return a.shortLabel
+			}
+		}.joined(separator: "+")
+		return String(compact.prefix(10))
+	}
+
+	private var filteredKeys: [VirtualKeyboardKeySpec] {
+		let nonMod = VirtualKeyboardKeySpec.catalog.filter { $0.keyCode < 224 || $0.keyCode > 231 }
+		let q = keyQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+		if q.isEmpty { return nonMod }
+		return nonMod.filter {
+			$0.label.localizedCaseInsensitiveContains(q) || $0.category.localizedCaseInsensitiveContains(q)
+		}
+	}
+
+	var body: some View {
+		VStack(spacing: 8) {
+			// Live Shortcut Preview + Apply / Clear
+			VStack(alignment: .leading, spacing: 8) {
+				HStack {
+					Text(L("gp.shortcut.selected"))
+						.font(.system(size: 11, weight: .bold))
+						.foregroundColor(.secondary)
+					Spacer()
+					if !composedAtoms.isEmpty {
+						Button(action: clearAll) {
+							Text(L("gp.shortcut.clear"))
+								.font(.system(size: 11, weight: .semibold))
+								.foregroundColor(.red)
+						}
+						.buttonStyle(BorderlessButtonStyle())
+					}
+				}
+
+				if composedAtoms.isEmpty {
+					Text(L("gp.shortcut.emptyHint"))
+						.font(.system(size: 12))
+						.foregroundColor(.secondary)
+						.frame(maxWidth: .infinity, alignment: .leading)
+						.padding(.vertical, 6)
+				} else {
+					ScrollView(.horizontal, showsIndicators: false) {
+						HStack(spacing: 6) {
+							ForEach(Array(composedAtoms.enumerated()), id: \.offset) { idx, atom in
+								if idx > 0 {
+									Text("+")
+										.font(.system(size: 13, weight: .bold))
+										.foregroundColor(.secondary)
+								}
+								Button(action: { removeAtom(atom) }) {
+									HStack(spacing: 4) {
+										Text(atom.shortLabel)
+											.font(.system(size: 12, weight: .bold, design: .monospaced))
+										Image(systemName: "xmark.circle.fill")
+											.font(.system(size: 11))
+											.opacity(0.75)
+									}
+									.foregroundColor(.black)
+									.padding(.horizontal, 9)
+									.padding(.vertical, 5)
+									.background(accent)
+									.cornerRadius(7)
+								}
+								.buttonStyle(BorderlessButtonStyle())
+							}
+						}
+					}
+				}
+
+				HStack(spacing: 8) {
+					TextField(autoShortLabel.isEmpty ? L("gp.shortcut.label") : autoShortLabel, text: $customLabel)
+						.textFieldStyle(RoundedBorderTextFieldStyle())
+						.disableAutocorrection(true)
+
+					Button(action: commitShortcut) {
+						Text(confirmTitle)
+							.font(.system(size: 13, weight: .bold))
+							.foregroundColor(.black)
+							.padding(.horizontal, 14)
+							.padding(.vertical, 8)
+							.background(composedAtoms.isEmpty ? Color.gray : Color.green)
+							.cornerRadius(8)
+					}
+					.buttonStyle(BorderlessButtonStyle())
+					.disabled(composedAtoms.isEmpty)
+				}
+			}
+			.padding(10)
+			.background(Color.gray.opacity(0.14))
+			.cornerRadius(12)
+			.padding(.horizontal, 14)
+
+			// Row 1: 1-Tap Modifiers
+			VStack(alignment: .leading, spacing: 5) {
+				Text(L("gp.shortcut.mods"))
+					.font(.system(size: 11, weight: .bold))
+					.foregroundColor(.secondary)
+				HStack(spacing: 7) {
+					modChip("Ctrl", isOn: $useCtrl)
+					modChip("Shift", isOn: $useShift)
+					modChip("Alt", isOn: $useAlt)
+					modChip("Win", isOn: $useWin)
+				}
+			}
+			.padding(.horizontal, 14)
+
+			// Row 2: Quick Popular Presets
+			VStack(alignment: .leading, spacing: 5) {
+				Text(L("gp.shortcut.presets"))
+					.font(.system(size: 11, weight: .bold))
+					.foregroundColor(.secondary)
+					.padding(.horizontal, 14)
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: 6) {
+						ForEach(Self.quickPresets) { p in
+							Button(action: { applyPreset(p) }) {
+								Text(p.title)
+									.font(.system(size: 11, weight: .semibold, design: .monospaced))
+									.foregroundColor(.primary)
+									.padding(.horizontal, 10)
+									.padding(.vertical, 6)
+									.background(Color.gray.opacity(0.18))
+									.cornerRadius(8)
+							}
+							.buttonStyle(BorderlessButtonStyle())
+						}
+					}
+					.padding(.horizontal, 14)
+				}
+			}
+
+			// Row 3: Search + Mouse + Full Keyboard Catalog
+			HStack(spacing: 8) {
+				Image(systemName: "magnifyingglass")
+					.foregroundColor(.secondary)
+				TextField(L("gp.shortcut.keys"), text: $keyQuery)
+					.autocapitalization(.none)
+					.disableAutocorrection(true)
+				if !keyQuery.isEmpty {
+					Button(action: { keyQuery = "" }) {
+						Image(systemName: "xmark.circle.fill")
+							.foregroundColor(.secondary)
+					}
+				}
+			}
+			.padding(8)
+			.background(Color.gray.opacity(0.15))
+			.cornerRadius(9)
+			.padding(.horizontal, 14)
+
+			// Quick Mouse Click Combo Pills (e.g. Shift + LMB, Ctrl + RMB)
+			HStack(spacing: 7) {
+				mouseComboChip(.left)
+				mouseComboChip(.right)
+				mouseComboChip(.middle)
+			}
+			.padding(.horizontal, 14)
+
+			List(filteredKeys) { spec in
+				let atom = VirtualComboAtom.keyboardKey(keyCode: spec.keyCode, keyName: spec.label)
+				let selected = extraAtoms.contains(atom)
+				Button(action: { toggleExtraAtom(atom) }) {
+					HStack {
+						Text(spec.label)
+							.font(.system(size: 14, weight: .bold, design: .monospaced))
+							.foregroundColor(.primary)
+						Spacer()
+						Text(spec.category)
+							.font(.caption)
+							.foregroundColor(.secondary)
+						Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+							.foregroundColor(selected ? Color.green : accent)
+					}
+				}
+			}
+			.listStyle(PlainListStyle())
+		}
+		.onAppear {
+			seedIfNeeded()
+		}
+	}
+
+	private func modChip(_ title: String, isOn: Binding<Bool>) -> some View {
+		Button(action: {
+			isOn.wrappedValue.toggle()
+			UIImpactFeedbackGenerator(style: .light).impactOccurred()
+		}) {
+			Text(title)
+				.font(.system(size: 13, weight: .bold))
+				.foregroundColor(isOn.wrappedValue ? .black : .primary)
+				.frame(maxWidth: .infinity)
+				.padding(.vertical, 8)
+				.background(isOn.wrappedValue ? accent : Color.gray.opacity(0.18))
+				.cornerRadius(9)
+		}
+		.buttonStyle(BorderlessButtonStyle())
+	}
+
+	private func mouseComboChip(_ mb: VirtualMouseButton) -> some View {
+		let atom = VirtualComboAtom.mouseButton(mb)
+		let selected = extraAtoms.contains(atom)
+		return Button(action: { toggleExtraAtom(atom) }) {
+			HStack(spacing: 4) {
+				Image(systemName: selected ? "checkmark.circle.fill" : "plus")
+					.font(.system(size: 10, weight: .bold))
+				Text(mb.defaultLabel)
+					.font(.system(size: 11, weight: .bold))
+			}
+			.foregroundColor(selected ? .black : .primary)
+			.frame(maxWidth: .infinity)
+			.padding(.vertical, 6)
+			.background(selected ? accent : Color.gray.opacity(0.16))
+			.cornerRadius(8)
+		}
+		.buttonStyle(BorderlessButtonStyle())
+	}
+
+	private func seedIfNeeded() {
+		guard !didSeedInitial else { return }
+		didSeedInitial = true
+		customLabel = initialLabel
+		guard let action = initialAction else { return }
+		switch action {
+		case .combo(let atoms):
+			for atom in atoms { ingestInitialAtom(atom) }
+		case .keyboardKey(let code, let name):
+			ingestInitialAtom(.keyboardKey(keyCode: code, keyName: name))
+		case .mouseButton(let mb):
+			extraAtoms.append(.mouseButton(mb))
+		default:
+			break
+		}
+	}
+
+	private func ingestInitialAtom(_ atom: VirtualComboAtom) {
+		if case .keyboardKey(let code, _) = atom {
+			if code == 224 || code == 228 { useCtrl = true; return }
+			if code == 225 || code == 229 { useShift = true; return }
+			if code == 226 || code == 230 { useAlt = true; return }
+			if code == 227 || code == 231 { useWin = true; return }
+		}
+		if !extraAtoms.contains(atom) {
+			extraAtoms.append(atom)
+		}
+	}
+
+	private func toggleExtraAtom(_ atom: VirtualComboAtom) {
+		if let idx = extraAtoms.firstIndex(of: atom) {
+			extraAtoms.remove(at: idx)
+		} else {
+			extraAtoms.append(atom)
+		}
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
+	}
+
+	private func removeAtom(_ atom: VirtualComboAtom) {
+		if case .keyboardKey(let code, _) = atom {
+			if code == 224 { useCtrl = false; return }
+			if code == 225 { useShift = false; return }
+			if code == 226 { useAlt = false; return }
+			if code == 227 { useWin = false; return }
+		}
+		extraAtoms.removeAll { $0 == atom }
+	}
+
+	private func applyPreset(_ p: QuickPreset) {
+		useCtrl = p.ctrl
+		useShift = p.shift
+		useAlt = p.alt
+		useWin = p.win
+		extraAtoms = [.keyboardKey(keyCode: p.keyCode, keyName: p.keyLabel)]
+		customLabel = p.title
+		UIImpactFeedbackGenerator(style: .light).impactOccurred()
+	}
+
+	private func clearAll() {
+		useCtrl = false
+		useShift = false
+		useAlt = false
+		useWin = false
+		extraAtoms = []
+		customLabel = ""
+	}
+
+	private func commitShortcut() {
+		let atoms = composedAtoms
+		guard !atoms.isEmpty else { return }
+		let action: VirtualControlAction
+		if atoms.count == 1, case .keyboardKey(let code, let name) = atoms[0] {
+			action = .keyboardKey(keyCode: code, keyName: name)
+		} else {
+			action = .combo(atoms)
+		}
+		let trimmed = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+		let finalLabel = trimmed.isEmpty ? autoShortLabel : trimmed
+		onApply(action, finalLabel)
+	}
+}
+
 struct SearchableActionPickerSheet: View {
 	let title: String
 	let profiles: [VirtualGamepadProfile]
 	let allowClear: Bool
+	var initialTab: Int = 0
+	var initialAction: VirtualControlAction? = nil
+	var initialLabel: String = ""
 	let onPick: (VirtualControlAction?, String?) -> Void
 	@Environment(\.presentationMode) private var presentationMode
 
+	@State private var pickerMode: Int = 0
+	@State private var didInitTab: Bool = false
 	@State private var query: String = ""
 	@State private var selectedCategory: ActionChoiceCategory = .all
 
@@ -830,94 +1206,112 @@ struct SearchableActionPickerSheet: View {
 	var body: some View {
 		NavigationView {
 			VStack(spacing: 8) {
-				// Search input
-				HStack(spacing: 8) {
-					Image(systemName: "magnifyingglass")
-						.foregroundColor(.secondary)
-					TextField(L("gp.searchAction"), text: $query)
-						.autocapitalization(.none)
-						.disableAutocorrection(true)
-					if !query.isEmpty {
-						Button(action: { query = "" }) {
-							Image(systemName: "xmark.circle.fill")
-								.foregroundColor(.secondary)
-						}
-					}
+				Picker("Mode", selection: $pickerMode) {
+					Text(L("gp.shortcut.tabList")).tag(0)
+					Text(L("gp.shortcut.tabBuilder")).tag(1)
 				}
-				.padding(9)
-				.background(Color.gray.opacity(0.16))
-				.cornerRadius(10)
+				.pickerStyle(SegmentedPickerStyle())
 				.padding(.horizontal, 14)
 				.padding(.top, 8)
 
-				// Category Filter Pills
-				ScrollView(.horizontal, showsIndicators: false) {
-					HStack(spacing: 7) {
-						ForEach(ActionChoiceCategory.allCases, id: \.self) { cat in
-							let active = selectedCategory == cat
-							Button(action: { selectedCategory = cat }) {
-								Text(cat.rawValue)
-									.font(.system(size: 12, weight: .semibold))
-									.foregroundColor(active ? .white : .primary)
-									.padding(.horizontal, 11)
-									.padding(.vertical, 6)
-									.background(active ? Color.blue : Color.gray.opacity(0.18))
-									.cornerRadius(14)
-							}
-							.buttonStyle(BorderlessButtonStyle())
-						}
+				if pickerMode == 1 {
+					CustomShortcutBuilderView(
+						initialAction: initialAction,
+						initialLabel: initialLabel,
+						confirmTitle: L("gp.shortcut.apply")
+					) { action, label in
+						onPick(action, label)
+						presentationMode.wrappedValue.dismiss()
 					}
-					.padding(.horizontal, 14)
-				}
-
-				List {
-					if allowClear {
-						Button(action: {
-							onPick(nil, nil)
-							presentationMode.wrappedValue.dismiss()
-						}) {
-							HStack {
-								Image(systemName: "nosign")
-									.foregroundColor(.red)
-									.frame(width: 22)
-								Text("None (Clear Action)")
-									.foregroundColor(.red)
-								Spacer()
-							}
-						}
-					}
-
-					ForEach(filteredChoices) { choice in
-						Button(action: {
-							onPick(choice.action, choice.shortLabel)
-							presentationMode.wrappedValue.dismiss()
-						}) {
-							HStack(spacing: 10) {
-								Image(systemName: choice.symbol)
-									.font(.system(size: 14))
-									.foregroundColor(.blue)
-									.frame(width: 22)
-								VStack(alignment: .leading, spacing: 1) {
-									Text(choice.title)
-										.font(.system(size: 14, weight: .medium))
-										.foregroundColor(.primary)
-									Text(choice.category.rawValue)
-										.font(.caption)
-										.foregroundColor(.secondary)
-								}
-								Spacer()
-								Text(choice.shortLabel)
-									.font(.system(size: 11, weight: .bold, design: .monospaced))
+				} else {
+					// Search input
+					HStack(spacing: 8) {
+						Image(systemName: "magnifyingglass")
+							.foregroundColor(.secondary)
+						TextField(L("gp.searchAction"), text: $query)
+							.autocapitalization(.none)
+							.disableAutocorrection(true)
+						if !query.isEmpty {
+							Button(action: { query = "" }) {
+								Image(systemName: "xmark.circle.fill")
 									.foregroundColor(.secondary)
-									.padding(.horizontal, 7)
-									.padding(.vertical, 3)
-									.background(Color.gray.opacity(0.15))
-									.cornerRadius(5)
 							}
 						}
 					}
+					.padding(9)
+					.background(Color.gray.opacity(0.16))
+					.cornerRadius(10)
+					.padding(.horizontal, 14)
+
+					// Category Filter Pills
+					ScrollView(.horizontal, showsIndicators: false) {
+						HStack(spacing: 7) {
+							ForEach(ActionChoiceCategory.allCases, id: \.self) { cat in
+								let active = selectedCategory == cat
+								Button(action: { selectedCategory = cat }) {
+									Text(cat.rawValue)
+										.font(.system(size: 12, weight: .semibold))
+										.foregroundColor(active ? .white : .primary)
+										.padding(.horizontal, 11)
+										.padding(.vertical, 6)
+										.background(active ? Color.blue : Color.gray.opacity(0.18))
+										.cornerRadius(14)
+								}
+								.buttonStyle(BorderlessButtonStyle())
+							}
+						}
+						.padding(.horizontal, 14)
+					}
+
+					List {
+						if allowClear {
+							Button(action: {
+								onPick(nil, nil)
+								presentationMode.wrappedValue.dismiss()
+							}) {
+								HStack {
+									Image(systemName: "nosign")
+										.foregroundColor(.red)
+										.frame(width: 22)
+									Text("None (Clear Action)")
+										.foregroundColor(.red)
+									Spacer()
+								}
+							}
+						}
+
+						ForEach(filteredChoices) { choice in
+							Button(action: {
+								onPick(choice.action, choice.shortLabel)
+								presentationMode.wrappedValue.dismiss()
+							}) {
+								HStack(spacing: 10) {
+									Image(systemName: choice.symbol)
+										.font(.system(size: 14))
+										.foregroundColor(.blue)
+										.frame(width: 22)
+									VStack(alignment: .leading, spacing: 1) {
+										Text(choice.title)
+											.font(.system(size: 14, weight: .medium))
+											.foregroundColor(.primary)
+										Text(choice.category.rawValue)
+											.font(.caption)
+											.foregroundColor(.secondary)
+									}
+									Spacer()
+									Text(choice.shortLabel)
+										.font(.system(size: 11, weight: .bold, design: .monospaced))
+										.foregroundColor(.secondary)
+										.padding(.horizontal, 7)
+										.padding(.vertical, 3)
+										.background(Color.gray.opacity(0.15))
+										.cornerRadius(5)
+								}
+							}
+						}
+					}
+					.listStyle(PlainListStyle())
 				}
-				.listStyle(PlainListStyle())
 			}
 			.navigationBarTitle(title, displayMode: .inline)
 			.navigationBarItems(trailing: Button(L("gp.close")) {
@@ -925,6 +1319,12 @@ struct SearchableActionPickerSheet: View {
 			})
 		}
 		.navigationViewStyle(StackNavigationViewStyle())
+		.onAppear {
+			if !didInitTab {
+				didInitTab = true
+				pickerMode = initialTab
+			}
+		}
 	}
 }
 
@@ -932,6 +1332,7 @@ struct SearchableActionPickerSheet: View {
 
 private enum TuneActionPickerTarget: Identifiable {
 	case primary
+	case primaryShortcut
 	case longPress
 	case doubleTap
 	case trackpadTap
@@ -941,6 +1342,7 @@ private enum TuneActionPickerTarget: Identifiable {
 	var id: Int {
 		switch self {
 		case .primary: return 0
+		case .primaryShortcut: return 6
 		case .longPress: return 1
 		case .doubleTap: return 2
 		case .trackpadTap: return 3
@@ -952,6 +1354,7 @@ private enum TuneActionPickerTarget: Identifiable {
 	var title: String {
 		switch self {
 		case .primary: return "Primary Action"
+		case .primaryShortcut: return L("gp.shortcut.title")
 		case .longPress: return L("gp.longPressAction")
 		case .doubleTap: return L("gp.doubleTapAction")
 		case .trackpadTap: return "Quick Tap Action"
@@ -962,9 +1365,13 @@ private enum TuneActionPickerTarget: Identifiable {
 
 	var allowClear: Bool {
 		switch self {
-		case .primary, .radialNewSlice: return false
+		case .primary, .primaryShortcut, .radialNewSlice: return false
 		default: return true
 		}
+	}
+
+	var defaultTab: Int {
+		self == .primaryShortcut ? 1 : 0
 	}
 }
 
@@ -1074,7 +1481,10 @@ struct ControlPrecisionInspectorSheet: View {
 			SearchableActionPickerSheet(
 				title: target.title,
 				profiles: store.profiles,
-				allowClear: target.allowClear
+				allowClear: target.allowClear,
+				initialTab: target.defaultTab,
+				initialAction: target == .primaryShortcut ? control?.action : nil,
+				initialLabel: target == .primaryShortcut ? (control?.label ?? "") : ""
 			) { chosenAction, chosenShortLabel in
 				handlePickedAction(target: target, action: chosenAction, shortLabel: chosenShortLabel)
 			}
@@ -1101,7 +1511,7 @@ struct ControlPrecisionInspectorSheet: View {
 
 	private func handlePickedAction(target: TuneActionPickerTarget, action: VirtualControlAction?, shortLabel: String?) {
 		switch target {
-		case .primary:
+		case .primary, .primaryShortcut:
 			guard let act = action else { return }
 			update {
 				$0.action = act
@@ -1379,6 +1789,20 @@ struct ControlPrecisionInspectorSheet: View {
 							.font(.caption)
 							.fontWeight(.semibold)
 							.foregroundColor(.blue)
+						Image(systemName: "chevron.right")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					}
+				}
+
+				Button(action: { activeActionPicker = .primaryShortcut }) {
+					HStack {
+						Image(systemName: "command")
+							.foregroundColor(SettingsStore.shared.appAccent.color)
+						Text(L("gp.shortcut.btn"))
+							.font(.system(size: 14, weight: .semibold))
+							.foregroundColor(.primary)
+						Spacer()
 						Image(systemName: "chevron.right")
 							.font(.caption)
 							.foregroundColor(.secondary)
@@ -1949,6 +2373,7 @@ struct AddVirtualControlSheet: View {
 	@Binding var isPresented: Bool
 
 	@State private var selectedTab: Int = 0
+	@State private var keyboardSubTab: Int = 0
 	@State private var keySearch: String = ""
 	@State private var comboAtoms: [VirtualComboAtom] = []
 	@State private var comboLabel: String = ""
@@ -2377,35 +2802,61 @@ struct AddVirtualControlSheet: View {
 			? VirtualKeyboardKeySpec.catalog
 			: VirtualKeyboardKeySpec.catalog.filter { $0.label.localizedCaseInsensitiveContains(keySearch) }
 
-		return VStack(spacing: 0) {
-			TextField("Search key (e.g. SPACE, SHIFT, F5)...", text: $keySearch)
-				.textFieldStyle(RoundedBorderTextFieldStyle())
-				.padding(.horizontal)
-				.padding(.bottom, 8)
+		return VStack(spacing: 8) {
+			Picker("Keyboard Mode", selection: $keyboardSubTab) {
+				Text("Single Key").tag(0)
+				Text(L("gp.shortcut.tabBuilder")).tag(1)
+			}
+			.pickerStyle(SegmentedPickerStyle())
+			.padding(.horizontal)
 
-			List(filtered) { spec in
-				Button(action: {
-					let shape: VirtualButtonShape = spec.label.count >= 3 ? .pill : .roundedRect
+			if keyboardSubTab == 1 {
+				CustomShortcutBuilderView(
+					initialAction: nil,
+					initialLabel: "",
+					confirmTitle: L("gp.shortcut.add")
+				) { action, label in
 					let item = VirtualControlItem(
 						kind: .button,
-						label: spec.label,
+						label: label,
 						x: 0.5,
 						y: 0.5,
-						action: .keyboardKey(keyCode: spec.keyCode, keyName: spec.label),
-						shape: shape
+						action: action,
+						shape: .pill,
+						accentHex: SettingsStore.shared.appAccent.hex
 					)
 					store.addControl(item)
 					isPresented = false
-				}) {
-					HStack {
-						Text(spec.label).fontWeight(.semibold)
-						Spacer()
-						Text(spec.category).font(.caption).foregroundColor(.secondary)
-						Image(systemName: "plus.circle")
+				}
+			} else {
+				TextField("Search key (e.g. SPACE, SHIFT, F5)...", text: $keySearch)
+					.textFieldStyle(RoundedBorderTextFieldStyle())
+					.padding(.horizontal)
+
+				List(filtered) { spec in
+					Button(action: {
+						let shape: VirtualButtonShape = spec.label.count >= 3 ? .pill : .roundedRect
+						let item = VirtualControlItem(
+							kind: .button,
+							label: spec.label,
+							x: 0.5,
+							y: 0.5,
+							action: .keyboardKey(keyCode: spec.keyCode, keyName: spec.label),
+							shape: shape
+						)
+						store.addControl(item)
+						isPresented = false
+					}) {
+						HStack {
+							Text(spec.label).fontWeight(.semibold)
+							Spacer()
+							Text(spec.category).font(.caption).foregroundColor(.secondary)
+							Image(systemName: "plus.circle")
+						}
 					}
 				}
+				.listStyle(PlainListStyle())
 			}
-			.listStyle(PlainListStyle())
 		}
 	}
 

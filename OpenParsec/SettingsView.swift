@@ -498,7 +498,7 @@ struct SettingsView: View {
 		let info = Bundle.main.infoDictionary
 		let version = info?["CFBundleShortVersionString"] as? String ?? "Unknown version"
 		let commit = info?["GitCommitInfo"] as? String ?? "Unknown commit"
-		return "OpenParsec Ultimate v8.1 Clean Sync (\(version)-\(commit))"
+		return "OpenParsec Ultimate v8.2 (\(version)-\(commit))"
 	}
 }
 
